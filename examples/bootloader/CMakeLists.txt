@@ -1,7 +1,12 @@
 set(BOOTLOADER_TARGET am335x_boot)
 option(AM335X_BOOT_FROM_SD "Load APP.BIN from the microSD card" OFF)
+option(AM335X_BOOT_DDR_LAB "Run the SRAM DDR PHY calibration lab under Ozone" OFF)
 option(AM335X_BOOT_LOG_UART "Mirror bootloader logs to polling UART0" ON)
 option(AM335X_BOOT_LOG_RTT "Include RTT in bootloader (reserves 64 KiB)" OFF)
+
+if(AM335X_BOOT_DDR_LAB AND (AM335X_BOOT_FROM_SD OR AM335X_BOOT_LOG_UART OR NOT AM335X_BOOT_LOG_RTT))
+    message(FATAL_ERROR "DDR lab requires RTT ON, UART OFF and SD boot OFF")
+endif()
 
 set(BOOT_LOG_LIBRARIES)
 if(AM335X_BOOT_LOG_RTT)
@@ -9,9 +14,16 @@ if(AM335X_BOOT_LOG_RTT)
         message(FATAL_ERROR "AM335X_BOOT_LOG_RTT requires AM335X_BSP_ENABLE_RTT_BACKEND=ON")
     endif()
     list(APPEND BOOT_LOG_LIBRARIES am335x::log_rtt)
-    set(BOOT_SRAM_LENGTH 0xFC00)
-    set(BOOT_RTT_ORIGIN 0x40300000)
-    set(BOOT_RTT_LENGTH 0x10000)
+    if(AM335X_BOOT_FROM_SD)
+        # The larger SD loader and its stacks use part of the upper SRAM bank.
+        set(BOOT_SRAM_LENGTH 0x1D800)
+        set(BOOT_RTT_ORIGIN 0x4030DC00)
+        set(BOOT_RTT_LENGTH 0x2000)
+    else()
+        set(BOOT_SRAM_LENGTH 0xFC00)
+        set(BOOT_RTT_ORIGIN 0x40300000)
+        set(BOOT_RTT_LENGTH 0xFC00)
+    endif()
 else()
     set(BOOT_SRAM_LENGTH 0x1FC00)
     set(BOOT_RTT_ORIGIN 0x40310000)
@@ -38,7 +50,6 @@ add_am335x_firmware(${BOOTLOADER_TARGET}
         SOURCES
         src/main.cpp
         src/init.cpp
-        src/ddr_calibration.cpp
 
         LIBRARIES
         am335x::bsp
@@ -51,6 +62,12 @@ add_am335x_firmware(${BOOTLOADER_TARGET}
         GENERATE_HEX
         GENERATE_BIN
 )
+
+if(AM335X_BOOT_DDR_LAB)
+    target_sources(${BOOTLOADER_TARGET} PRIVATE src/ddr_calibration.cpp)
+    # Keep the ELF load segment out of the ROM-reserved bytes below Entry.
+    target_link_options(${BOOTLOADER_TARGET} PRIVATE "-Wl,-n")
+endif()
 
 if(AM335X_BOOT_FROM_SD)
     target_compile_definitions(${BOOTLOADER_TARGET} PRIVATE AM335X_SD_BOOT_DISK_IO=1)
@@ -69,6 +86,7 @@ endif()
 # ELF будет называться am335x_boot.elf.
 set_target_properties(${BOOTLOADER_TARGET} PROPERTIES SUFFIX ".elf")
 target_compile_definitions(${BOOTLOADER_TARGET} PRIVATE
+        AM335X_BOOT_DDR_LAB=$<BOOL:${AM335X_BOOT_DDR_LAB}>
         AM335X_BOOT_FROM_SD=$<BOOL:${AM335X_BOOT_FROM_SD}>
         AM335X_BOOT_LOG_RTT=$<BOOL:${AM335X_BOOT_LOG_RTT}>
         AM335X_BOOT_LOG_UART=$<BOOL:${AM335X_BOOT_LOG_UART}>)
@@ -85,6 +103,11 @@ endif()
 # ============================================================================
 # Генерация MLO
 # ============================================================================
+
+# The lab runs destructively before any application, directly from SRAM in Ozone.
+if(AM335X_BOOT_DDR_LAB)
+    return()
+endif()
 
 set(BOOT_MLO_FILE "${CMAKE_CURRENT_BINARY_DIR}/MLO")
 if(AM335X_BOOT_FROM_SD)
