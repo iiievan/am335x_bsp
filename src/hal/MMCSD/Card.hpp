@@ -47,7 +47,9 @@ namespace HAL::MMCSD
         /*  Read nblocks of BLOCK_SIZE bytes starting at block 'start'.
          *  'dst' may have any alignment: unaligned buffers go through an internal bounce buffer.
          */
-        [[nodiscard]] Status read_blocks(uint32_t start, uint8_t* dst, uint32_t nblocks) noexcept;
+        static constexpr uint32_t READY_POLLS_DEFAULT = 0x200000u;
+        [[nodiscard]] Status read_blocks(uint32_t start, uint8_t* dst, uint32_t nblocks,
+                                         uint32_t ready_polls = READY_POLLS_DEFAULT) noexcept;
 
         /*  Write nblocks of BLOCK_SIZE bytes starting at block 'start'.
          *  'src' may have any alignment: unaligned buffers go through an internal bounce buffer.
@@ -55,7 +57,7 @@ namespace HAL::MMCSD
         [[nodiscard]] Status write_blocks(uint32_t start, const uint8_t* src, uint32_t nblocks) noexcept;
 
         /*  Poll the card status until it leaves the programming state. */
-        [[nodiscard]] Status wait_ready(uint32_t retry = 0x200000u) noexcept;
+        [[nodiscard]] Status wait_ready(uint32_t retry = READY_POLLS_DEFAULT) noexcept;
 
         [[nodiscard]] bool     is_initialized() const noexcept { return m_initialized; }
         [[nodiscard]] CardType type()           const noexcept { return m_type; }

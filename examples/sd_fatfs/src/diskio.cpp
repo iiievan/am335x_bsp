@@ -21,6 +21,18 @@ namespace
     using namespace HAL::MMCSD;
 
     constexpr BYTE SD_DRIVE = 0u;
+#if defined(AM335X_SD_BOOT_DISK_IO)
+    // Use the narrower, slower bus for loader compatibility with older SDSC cards.
+    constexpr bool SD_WIDE = false;
+    constexpr uint32_t SD_TRANSFER_HZ = 12'000'000u;
+    constexpr uint32_t SD_READY_POLLS = 128u;
+    constexpr unsigned SD_BOOT_TRACE_LIMIT = 4u;
+    unsigned boot_reads_traced = 0u;
+#else
+    constexpr bool SD_WIDE = true;
+    constexpr uint32_t SD_TRANSFER_HZ = TRANSFER_FREQ_HZ;
+    constexpr uint32_t SD_READY_POLLS = Card::READY_POLLS_DEFAULT;
+#endif
 
     mmcsd0_t  g_mmc0;
     Card      g_card{g_mmc0};
@@ -90,7 +102,7 @@ extern "C" DSTATUS disk_initialize(BYTE pdrv)
         return g_status;
     }
 
-    if (!g_card.init(/* wide */ true, TRANSFER_FREQ_HZ))
+    if (!g_card.init(SD_WIDE, SD_TRANSFER_HZ))
     {
         LOG_E(TAG, "no card answered the identification sequence");
         return g_status;
@@ -99,19 +111,22 @@ extern "C" DSTATUS disk_initialize(BYTE pdrv)
     char name[6];
     g_card.product_name(name);
 
-    LOG_I(TAG, "card: %s '%s', %lu blocks (%lu MiB), 4-bit bus at %lu Hz",
+    LOG_I(TAG, "card: %s '%s', %lu blocks (%lu MiB), %u-bit bus, clock limit %lu Hz",
           type_name(g_card.type()), name,
           static_cast<unsigned long>(g_card.block_count()),
           static_cast<unsigned long>(g_card.capacity_bytes() >> 20),
-          static_cast<unsigned long>(TRANSFER_FREQ_HZ));
+          SD_WIDE ? 4u : 1u,
+          static_cast<unsigned long>(SD_TRANSFER_HZ));
 
     g_status = 0u;
 
+#if !defined(AM335X_SD_BOOT_DISK_IO)
     if (g_mmc0.is_card_write_protected())
     {
         LOG_W(TAG, "the slot reports the card as write protected");
         g_status |= STA_PROTECT;
     }
+#endif
 
     return g_status;
 }
@@ -127,9 +142,18 @@ extern "C" DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count)
     if ((buff == nullptr) || (count == 0u))
         return RES_PARERR;
 
+#if defined(AM335X_SD_BOOT_DISK_IO)
+    const bool trace_read = boot_reads_traced < SD_BOOT_TRACE_LIMIT;
+    if (trace_read)
+    {
+        ++boot_reads_traced;
+        LOG_I(TAG, "read begin: LBA %lu, blocks %lu",
+              static_cast<unsigned long>(sector), static_cast<unsigned long>(count));
+    }
+#endif
     const Status st = g_card.read_blocks(static_cast<uint32_t>(sector),
                                          reinterpret_cast<uint8_t*>(buff),
-                                         static_cast<uint32_t>(count));
+                                         static_cast<uint32_t>(count), SD_READY_POLLS);
 
     if (st != Status::OK)
     {
@@ -137,9 +161,21 @@ extern "C" DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count)
               static_cast<unsigned long>(count),
               static_cast<unsigned long>(sector),
               status_name(st));
+#if defined(AM335X_SD_BOOT_DISK_IO)
+        const auto& regs = g_mmc0.regs();
+        LOG_E(TAG, "MMC0: CMD%u STAT=0x%08x PSTATE=0x%08x RSP=0x%08x",
+              unsigned((regs.CMD.reg >> 24u) & 0x3fu), unsigned(regs.STAT.reg),
+              unsigned(regs.PSTATE.reg), unsigned(g_mmc0.response_get_r1()));
+#endif
         return RES_ERROR;
     }
 
+#if defined(AM335X_SD_BOOT_DISK_IO)
+    if (trace_read)
+    {
+        LOG_I(TAG, "read OK: LBA %lu", static_cast<unsigned long>(sector));
+    }
+#endif
     return RES_OK;
 }
 

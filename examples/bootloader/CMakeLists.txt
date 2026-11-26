@@ -1,4 +1,5 @@
 set(BOOTLOADER_TARGET am335x_boot)
+option(AM335X_BOOT_FROM_SD "Load APP.BIN from the microSD card" OFF)
 option(AM335X_BOOT_LOG_UART "Mirror bootloader logs to polling UART0" ON)
 option(AM335X_BOOT_LOG_RTT "Include RTT in bootloader (reserves 64 KiB)" OFF)
 
@@ -16,6 +17,17 @@ else()
     set(BOOT_RTT_ORIGIN 0x40310000)
     set(BOOT_RTT_LENGTH 0x0)
 endif()
+if(AM335X_BOOT_FROM_SD)
+    set(BOOT_FATFS_DIR "${PROJECT_SOURCE_DIR}/thirdparty/ff16/source")
+    if(NOT EXISTS "${BOOT_FATFS_DIR}/ff.c")
+        message(FATAL_ERROR "AM335X_BOOT_FROM_SD requires thirdparty/ff16/source/ff.c")
+    endif()
+    if(NOT AM335X_BOOT_LOG_RTT)
+        # The exception vectors occupy the last KiB of OCMC SRAM.
+        set(BOOT_SRAM_LENGTH 0x1F800)
+    endif()
+endif()
+
 set(BOOTLOADER_LINKER_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/am335x_boot.ld")
 configure_file(am335x_boot.ld.in "${BOOTLOADER_LINKER_SCRIPT}" @ONLY)
 
@@ -40,9 +52,24 @@ add_am335x_firmware(${BOOTLOADER_TARGET}
         GENERATE_BIN
 )
 
+if(AM335X_BOOT_FROM_SD)
+    target_compile_definitions(${BOOTLOADER_TARGET} PRIVATE AM335X_SD_BOOT_DISK_IO=1)
+    target_sources(${BOOTLOADER_TARGET} PRIVATE
+            src/boot_from_sd.cpp
+            "${CMAKE_CURRENT_SOURCE_DIR}/../sd_fatfs/src/diskio.cpp"
+            "${BOOT_FATFS_DIR}/ff.c")
+    target_include_directories(${BOOTLOADER_TARGET} PRIVATE "${BOOT_FATFS_DIR}")
+    target_compile_options(${BOOTLOADER_TARGET} PRIVATE
+            "$<$<COMPILE_LANGUAGE:C,CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/src/boot_ffconf.h>")
+    # The loader runs with the MMU off. FAT and MBR have unaligned fields.
+    set_source_files_properties("${BOOT_FATFS_DIR}/ff.c"
+            PROPERTIES COMPILE_OPTIONS "-w;-mno-unaligned-access")
+endif()
+
 # ELF будет называться am335x_boot.elf.
 set_target_properties(${BOOTLOADER_TARGET} PROPERTIES SUFFIX ".elf")
 target_compile_definitions(${BOOTLOADER_TARGET} PRIVATE
+        AM335X_BOOT_FROM_SD=$<BOOL:${AM335X_BOOT_FROM_SD}>
         AM335X_BOOT_LOG_RTT=$<BOOL:${AM335X_BOOT_LOG_RTT}>
         AM335X_BOOT_LOG_UART=$<BOOL:${AM335X_BOOT_LOG_UART}>)
 if(NOT AM335X_BOOT_LOG_RTT)
@@ -58,6 +85,20 @@ endif()
 # ============================================================================
 # Генерация MLO
 # ============================================================================
+
+set(BOOT_MLO_FILE "${CMAKE_CURRENT_BINARY_DIR}/MLO")
+if(AM335X_BOOT_FROM_SD)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(BOOT_PACKER "${PROJECT_SOURCE_DIR}/tools/boot_image/pack.py")
+    set_property(TARGET ${BOOTLOADER_TARGET} APPEND PROPERTY LINK_DEPENDS "${BOOT_PACKER}")
+    add_custom_command(TARGET ${BOOTLOADER_TARGET} POST_BUILD
+            BYPRODUCTS "${BOOT_MLO_FILE}"
+            COMMAND "${Python3_EXECUTABLE}" "${BOOT_PACKER}" --mlo
+                    "$<TARGET_FILE:${BOOTLOADER_TARGET}>" "${BOOT_MLO_FILE}" "${CMAKE_OBJCOPY}"
+            COMMENT "Generating AM335x MLO"
+            VERBATIM)
+    return()
+endif()
 
 set(GEN_MLO_SOURCE "${PROJECT_SOURCE_DIR}/tools/gen_mlo/gen_mlo.c")
 

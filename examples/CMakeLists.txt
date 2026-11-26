@@ -1,6 +1,12 @@
 add_subdirectory(common/baremetal_runtime)
 add_subdirectory(bootloader)
 add_subdirectory(freertos)
+
+if(AM335X_BOOT_FROM_SD)
+    add_custom_target(am335x_sd_boot)
+    add_dependencies(am335x_sd_boot am335x_boot am335x_freertos_sd_image)
+endif()
+
 add_subdirectory(edma_test)
 add_subdirectory(uart_dma)
 add_subdirectory(uart_cli)

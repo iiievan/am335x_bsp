@@ -340,7 +340,8 @@ namespace HAL::MMCSD
      *
      * @note    A multi block read is closed by the controller itself through Auto CMD12.
      **/
-    Status Card::read_blocks(const uint32_t start, uint8_t* dst, const uint32_t nblocks) noexcept
+    Status Card::read_blocks(const uint32_t start, uint8_t* dst, const uint32_t nblocks,
+                             const uint32_t ready_polls) noexcept
     {
         if (!m_initialized)
             return Status::NOT_INITIALIZED;
@@ -351,7 +352,7 @@ namespace HAL::MMCSD
         if ((m_block_count != 0u) && ((start > m_block_count) || (nblocks > (m_block_count - start))))
             return Status::BAD_ARGUMENT;
 
-        const Status ready = wait_ready();
+        const Status ready = wait_ready(ready_polls);
         if (ready != Status::OK)
             return ready;
 

@@ -1,0 +1,22 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "sd-boot-release",
+      "displayName": "AM335x SD Boot Release",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/cmake-build-sd-release",
+      "cacheVariables": {
+        "AM335X_BOOT_FROM_SD": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "sd-boot-images",
+      "displayName": "SD Boot: MLO + APP.BIN",
+      "configurePreset": "sd-boot-release",
+      "targets": ["am335x_sd_boot"]
+    }
+  ]
+}

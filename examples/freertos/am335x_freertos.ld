@@ -70,6 +70,28 @@ SECTIONS
         __data_end = .;
     } > DDR
 
+    /* Keep initialized data together so objcopy does not fill the NOLOAD gap. */
+    /* C++ конструкторы/деструкторы */
+    .preinit_array : ALIGN(4) {
+        PROVIDE_HIDDEN(__preinit_array_start = .);
+        KEEP(*(.preinit_array*))
+        PROVIDE_HIDDEN(__preinit_array_end = .);
+    } > DDR
+
+    .init_array : ALIGN(4) {
+        PROVIDE_HIDDEN(__init_array_start = .);
+        KEEP(*(SORT(.init_array.*)))
+        KEEP(*(.init_array*))
+        PROVIDE_HIDDEN(__init_array_end = .);
+    } > DDR
+
+    .fini_array : ALIGN(4) {
+        PROVIDE_HIDDEN(__fini_array_start = .);
+        KEEP(*(.fini_array*))
+        KEEP(*(SORT(.fini_array.*)))
+        PROVIDE_HIDDEN(__fini_array_end = .);
+    } > DDR
+
     .bss (NOLOAD) : ALIGN(4) {
         __bss_start = .;
 
@@ -89,27 +111,6 @@ SECTIONS
 
         . = ALIGN(64);
         __perf_data_end = .;
-    } > DDR
-
-        /* C++ конструкторы/деструкторы */
-    .preinit_array : ALIGN(4) {
-        PROVIDE_HIDDEN(__preinit_array_start = .);
-        KEEP(*(.preinit_array*))
-        PROVIDE_HIDDEN(__preinit_array_end = .);
-    } > DDR
-
-    .init_array : ALIGN(4) {
-        PROVIDE_HIDDEN(__init_array_start = .);
-        KEEP(*(SORT(.init_array.*)))
-        KEEP(*(.init_array*))
-        PROVIDE_HIDDEN(__init_array_end = .);
-    } > DDR
-
-    .fini_array : ALIGN(4) {
-        PROVIDE_HIDDEN(__fini_array_start = .);
-        KEEP(*(.fini_array*))
-        KEEP(*(SORT(.fini_array.*)))
-        PROVIDE_HIDDEN(__fini_array_end = .);
     } > DDR
 
     /* ============================================================ */
@@ -192,5 +193,6 @@ SECTIONS
 
 
     /* Проверка переполнения DDR */
+    ASSERT(Entry == ORIGIN(DDR), "Error: APP.BIN requires Entry at DDR base!")
     ASSERT(__end_of_memory <= __DDR_END, "Error: DDR overflow!")
 }

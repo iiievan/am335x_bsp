@@ -5,6 +5,10 @@
 #include "log/sinks/UartSink.hpp"
 
 
+#if AM335X_BOOT_FROM_SD
+#include "boot_from_sd.hpp"
+#endif
+
 #define TAG "main"
 
 void delay_ms(const uint32_t ms)
@@ -43,6 +47,11 @@ int main ()
         LOG_I("LOG_TEST", "Outputs RTT=%u UART=1; record 2/2",
               unsigned(AM335X_BOOT_LOG_RTT));
     }
+#endif
+
+#if AM335X_BOOT_FROM_SD
+    Boot::start_from_sd();
+    LOG_E(TAG, "SD boot failed; waiting in MLO");
 #endif
 
     uint8_t counter = 0;
