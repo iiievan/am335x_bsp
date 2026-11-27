@@ -112,6 +112,6 @@ void Boot::start_from_sd() noexcept
     if (!load_application())
         return;
 
-    LOG_I(tag, "APP.BIN CRC OK; starting FreeRTOS");
+    LOG_I(tag, "APP.BIN CRC OK; starting application at 0x80000000");
     jump_to_application();
 }

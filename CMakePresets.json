@@ -38,6 +38,16 @@
         "CMAKE_BUILD_TYPE": "Release",
         "AM335X_BSP_BUILD_EXAMPLES": "ON"
       }
+    },
+    {
+      "name": "i2c-eeprom-sd-release",
+      "displayName": "AM335x I2C EEPROM SD Release",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/cmake-build-i2c-sd-release",
+      "cacheVariables": {
+        "AM335X_BOOT_FROM_SD": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -58,6 +68,12 @@
       "displayName": "I2C EEPROM (Ozone RTT)",
       "configurePreset": "relwithdebinfo",
       "targets": ["am335x_i2c_eeprom"]
+    },
+    {
+      "name": "i2c-eeprom-sd",
+      "displayName": "I2C EEPROM SD: MLO + APP.BIN",
+      "configurePreset": "i2c-eeprom-sd-release",
+      "targets": ["am335x_i2c_eeprom_sd"]
     }
   ]
 }

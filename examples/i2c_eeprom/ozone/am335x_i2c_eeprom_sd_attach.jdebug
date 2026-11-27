@@ -1,0 +1,25 @@
+// Symbols and RTT for an application that has already booted from microSD.
+void OnProjectLoad(void)
+{
+  Project.SetDevice("AM3359");
+  Project.SetHostIF("USB", "941000024");
+  Project.SetTargetIF("JTAG");
+  Project.SetTIFSpeed("4 MHz");
+
+  Edit.SysVar("PERIPHERAL_UPDATE_INTERVAL", 0);
+  Edit.SysVar("PERIPHERAL_UPDATE_ON_HALT", 0);
+  Edit.SysVar("RESET_ON_CONNECT", 0);
+  Edit.SysVar("CPU_DISABLE_CACHES_MMU_ON_CONNECT", 0);
+  Edit.SysVar("CORESIGHT_CORE_RESET_ON_CONNECT", 0);
+  Edit.SysVar(VAR_RTT_ENABLED, 1);
+  Edit.SysVar(VAR_ALLOW_BMA_EMULATION, 1);
+  Project.AddRTTSearchRange(0x40300000, 0x00010000);
+  Project.AddSvdFile("Cortex-A8.svd");
+  Project.AddSvdFile("../../../tools/AM335x.svd");
+  File.Open("../../../cmake-build-i2c-sd-release/examples/i2c_eeprom/am335x_i2c_eeprom.elf");
+  Debug.SetConnectMode(CM_ATTACH_HALT);
+  Project.SetRTT(0);
+}
+
+void AfterTargetConnect(void) { Project.SetRTT(1); }
+void BeforeTargetDisconnect(void) { Project.SetRTT(0); }

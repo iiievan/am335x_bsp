@@ -40,32 +40,12 @@ namespace
         return false;
     }
 
-    bool setup_clocks() noexcept
+    bool enable_interface_clocks() noexcept
     {
         auto& wkup = *AM335x_CM_WKUP;
         auto& per = *AM335x_CM_PER;
 
-        // Same CORE and PER clock plan as the BSP bootloader on the BBB (24 MHz OSC0).
-        wkup.CLKMODE_DPLL_CORE.b.DPLL_EN = DPLL_MNBYPASS;
-        if (!wait_for([&] { return wkup.IDLEST_DPLL_CORE.b.ST_MN_BYPASS != 0; }))
-            return false;
-        wkup.CLKSEL_DPLL_CORE.reg = (500u << 8) | 23u;
-        wkup.DIV_M4_DPLL_CORE.b.HSDIVIDER_CLKOUT1_DIV = 0x10;
-        wkup.DIV_M5_DPLL_CORE.b.HSDIVIDER_CLKOUT2_DIV = 0x08;
-        wkup.DIV_M6_DPLL_CORE.b.HSDIVIDER_CLKOUT3_DIV = 0x04;
-        wkup.CLKMODE_DPLL_CORE.b.DPLL_EN = DPLL_LOCKMODE;
-        if (!wait_for([&] { return wkup.IDLEST_DPLL_CORE.b.ST_DPLL_CLK != 0; }))
-            return false;
-
-        wkup.CLKMODE_DPLL_PER.b.DPLL_EN = PER_MNBYPASS;
-        if (!wait_for([&] { return wkup.IDLEST_DPLL_PER.b.ST_MN_BYPASS != 0; }))
-            return false;
-        wkup.CLKSEL_DPLL_PERIPH.reg = (960u << 8) | 23u;
-        wkup.DIV_M2_DPLL_PER.b.DPLL_CLKOUT_DIV = 5;
-        wkup.CLKMODE_DPLL_PER.b.DPLL_EN = PER_LOCKMODE;
-        if (!wait_for([&] { return wkup.IDLEST_DPLL_PER.b.ST_DPLL_CLK != 0; }))
-            return false;
-
+        // The bootloader or J-Link script has already configured the PLLs and DDR.
         wkup.CLKSTCTRL.b.CLKTRCTRL = SW_WKUP;
         per.L3S_CLKSTCTRL.b.CLKTRCTRL = SW_WKUP;
         per.L4LS_CLKSTCTRL.b.CLKTRCTRL = SW_WKUP;
@@ -120,7 +100,7 @@ bool init_board() noexcept
     if (!HAL::LOG::rtt_backend_init())
         return false;
 
-    if (!setup_clocks() || !stop_watchdog())
+    if (!enable_interface_clocks() || !stop_watchdog())
     {
         LOG_E("i2c_init", "Clock or watchdog setup failed");
         return false;

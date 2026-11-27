@@ -1,4 +1,4 @@
-"""Pack an AM335x ELF as a ROM MLO or as a FreeRTOS APP.BIN."""
+"""Pack an AM335x ELF as a ROM MLO or as a DDR application APP.BIN."""
 import argparse
 from pathlib import Path
 import struct

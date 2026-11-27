@@ -1,27 +1,45 @@
 # BeagleBone Black I²C через Ozone и RTT
 
-Цель `am335x_i2c_eeprom` загружается через J-Link в SRAM. SD-карта и
-инициализация DDR для этого примера не нужны. Пример рассчитан на штатную
-схему тактирования BBB с кварцем 24 МГц и использует I²C на 100 кГц.
+Код, данные, стек и векторы `am335x_i2c_eeprom` находятся в DDR. Точка
+входа — `0x80000000`. Буфер RTT размещён в OCMC SRAM по тому же правилу,
+что и у остальных примеров BSP. Оба способа запуска используют RTT 0.
 
-## Сборка в VS Code
+### 1. Пошаговая отладка через Ozone
 
-1. Выбери configure preset **AM335x RelWithDebInfo** и запусти **CMake: Configure**.
-2. Выбери build preset **I2C EEPROM (Ozone RTT)**. Если CMake Tools сохранил
-   ранее выбранную цель, укажи **am335x_i2c_eeprom** и собери её.
-3. Открой `examples/i2c_eeprom/ozone/am335x_i2c_eeprom.jdebug`. В Ozone
-   выбери **Download & Reset** и **Run**, если выполнение остановилось в
-   `main`. Лог появится в **Terminal**, канал RTT 0. Проект использует
-   тот же серийный номер J-Link, что и DDR Lab. Если адаптер другой, замени
-   номер в `Project.SetHostIF`.
-4. Проверь строку `Board EEPROM: PASS` и сигнатуру `AA 55 33 EE`
-   в начале дампа. Для пошаговой отладки собери ELF на своём компьютере,
-   чтобы пути к исходникам совпали.
+1. В VS Code выбери configure preset **AM335x RelWithDebInfo** и запусти
+   **CMake: Configure**.
+2. Выбери build preset **I2C EEPROM (Ozone RTT)** и собери
+   `am335x_i2c_eeprom`. ELF появится по адресу
+   `cmake-build-relwithdebinfo/examples/i2c_eeprom/am335x_i2c_eeprom.elf`.
+3. Открой `ozone/am335x_i2c_eeprom.jdebug` и запусти **Download & Reset**,
+   затем **Run**. Проект запускает штатный
+   `tools/AM335x_DDR_Init.jlinkscript` при подключении, загружает ELF в DDR
+   и включает RTT после старта. Команда Reset в этой сессии возвращает
+   PC на `Entry`, сохраняя инициализацию DDR.
 
-ELF появится по адресу
-`cmake-build-relwithdebinfo/examples/i2c_eeprom/am335x_i2c_eeprom.elf`.
-Также можно собрать командами `cmake --preset relwithdebinfo` и
-`cmake --build --preset i2c-eeprom`.
+### 2. Автономная загрузка с microSD
+
+1. Выбери configure preset **AM335x I2C EEPROM SD Release**, выполни
+   **CMake: Configure**, затем собери build preset
+   **I2C EEPROM SD: MLO + APP.BIN**.
+2. Возьми `cmake-build-i2c-sd-release/examples/bootloader/MLO` и
+   `cmake-build-i2c-sd-release/examples/i2c_eeprom/APP.BIN`. Помести их
+   в корень уже подготовленного FAT32-раздела, сохранив именно эти имена.
+   Если загрузчик с поддержкой SD уже установлен, достаточно заменить
+   `APP.BIN`. На пустой карте первым копируй `MLO`.
+3. Загрузись с microSD. Для просмотра RTT открой
+   `ozone/am335x_i2c_eeprom_sd_attach.jdebug` и выбери **Attach & Halt
+   Program**. В проекте стоят символы Release ELF и режим подключения
+   без загрузки ELF и без DDR-скрипта. После подключения можно нажать
+   **Run**. Накопленный вывод появится в **Terminal**.
+
+Оба проекта Ozone используют тот же серийный номер J-Link, что и
+DDR Lab. Если адаптер другой, замени номер в `Project.SetHostIF`.
+Для пошаговой отладки с исходниками собери ELF на своём компьютере,
+чтобы пути совпали с локальным BSP.
+
+В RTT проверь сигнатуру `AA 55 33 EE` в начале дампа EEPROM и строку
+`Board EEPROM: PASS`.
 
 ## Что читает пример
 
@@ -63,6 +81,22 @@ EEPROM читается с 16-битным смещением, старшим б
 контроллер, чтобы следующий запрос можно было запустить снова. При потере
 арбитража STOP не выдаётся. Если устройство удерживает SDA/SCL в нуле,
 драйвер вернёт `BUS_BUSY` до освобождения линии.
+
+## Регистры и комментарии
+
+В `src/regs/I2C.hpp` у всех 31 регистра доступны `.b` для именованных
+полей с документацией в IDE и `.reg` для доступа целым словом. Названия
+полей и диапазоны сверены с таблицами 21-9…21-39 SPRUH73Q. Все смещения и
+размеры проверяются на этапе компиляции. В HAL подтверждение IRQ, запись
+в FIFO и команды START/STOP выполняются через `.reg`.
+
+При переносе исправлены имена `OA2`, `OA3` и `DRDY` в соответствующих
+регистрах, число зарезервированных битов у `PSC`/`SCLL`/`SCLH` и маски
+с учётом зарезервированных полей. В TRM у регистра TX DMA clear таблица
+повторяет подпись RX, поэтому в заголовке сохранено имя
+`DMATX_ENABLE_CLEAR` согласно назначению регистра. В описании
+`IRQSTATUS_RAW` вводный абзац и таблица полей расходятся в трактовке записи.
+HAL читает состояние через RAW, а подтверждает IRQ через `IRQSTATUS.reg`.
 
 ## Repliclay v1.0
 

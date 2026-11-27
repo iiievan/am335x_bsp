@@ -88,8 +88,8 @@ namespace HAL::I2C
 
         const IrqGuard guard;
         INTC::mask_interrupt(controllers[m_instance].irq);
-        m_regs->I2C_IRQENABLE_CLR = REGS::I2C::irq::EVENTS;
-        m_regs->I2C_CON = 0;
+        m_regs->I2C_IRQENABLE_CLR.reg = REGS::I2C::irq::EVENTS;
+        m_regs->I2C_CON.reg = 0;
         INTC::unregister_handler(controllers[m_instance].irq);
         owners[m_instance] = nullptr;
     }
@@ -142,30 +142,30 @@ namespace HAL::I2C
     {
         using namespace REGS::I2C;
         auto& regs = *m_regs;
-        regs.I2C_IRQENABLE_CLR = irq::EVENTS;
-        regs.I2C_CON = 0;
-        regs.I2C_SYSC = SYSC_SRST;
+        regs.I2C_IRQENABLE_CLR.reg = irq::EVENTS;
+        regs.I2C_CON.reg = 0;
+        regs.I2C_SYSC.reg = SYSC_SRST;
         // The AM335x I2C module must be enabled for its soft reset to complete.
-        regs.I2C_CON = con::EN;
-        for (uint32_t retry = 0; (regs.I2C_SYSS & SYSS_RDONE) == 0; ++retry)
+        regs.I2C_CON.reg = con::EN;
+        for (uint32_t retry = 0; regs.I2C_SYSS.b.RDONE == 0; ++retry)
         {
             if (retry == wait_limit)
             {
-                regs.I2C_CON = 0;
+                regs.I2C_CON.reg = 0;
                 return false;
             }
         }
 
-        regs.I2C_CON = 0;
-        regs.I2C_SYSC = SYSC_NOIDLE;
+        regs.I2C_CON.reg = 0;
+        regs.I2C_SYSC.reg = SYSC_NOIDLE;
         // 48 MHz / (PSC + 1) = 12 MHz, then tLOW=(SCLL+7)/12MHz,
         // tHIGH=(SCLH+5)/12MHz. Fast mode uses 17 low and 13 high ticks.
-        regs.I2C_PSC = 3;
-        regs.I2C_SCLL = (m_speed == Speed::Fast ? 17u : 60u) - 7u;
-        regs.I2C_SCLH = (m_speed == Speed::Fast ? 13u : 60u) - 5u;
-        regs.I2C_CON = con::EN;
-        regs.I2C_IRQENABLE_CLR = irq::EVENTS;
-        regs.I2C_IRQSTATUS = irq::EVENTS;
+        regs.I2C_PSC.reg = 3;
+        regs.I2C_SCLL.reg = (m_speed == Speed::Fast ? 17u : 60u) - 7u;
+        regs.I2C_SCLH.reg = (m_speed == Speed::Fast ? 13u : 60u) - 5u;
+        regs.I2C_CON.reg = con::EN;
+        regs.I2C_IRQENABLE_CLR.reg = irq::EVENTS;
+        regs.I2C_IRQSTATUS.reg = irq::W1C;
         return true;
     }
 
@@ -184,8 +184,8 @@ namespace HAL::I2C
         if (m_phase != Phase::Idle)
             return Status::InUse;
         using namespace REGS::I2C;
-        const auto raw = m_regs->I2C_IRQSTATUS_RAW;
-        if ((raw & irq::BB) || (m_regs->I2C_SYSTEST & idle_lines) != idle_lines)
+        const auto raw = m_regs->I2C_IRQSTATUS_RAW.reg;
+        if ((raw & irq::BB) || (m_regs->I2C_SYSTEST.reg & idle_lines) != idle_lines)
             return Status::BusBusy;
 
         m_tx = tx;
@@ -195,7 +195,7 @@ namespace HAL::I2C
         m_started_at = now_ms;
         m_timeout_ms = timeout_ms;
         m_result = {Status::Pending};
-        m_regs->I2C_SA = address;
+        m_regs->I2C_SA.reg = address;
         start_phase(tx_len != 0 ? Phase::Transmit : Phase::Receive);
         return Status::Pending;
     }
@@ -207,21 +207,21 @@ namespace HAL::I2C
         const bool transmit = phase == Phase::Transmit;
         const bool with_stop = !transmit || m_rx_remaining == 0;
         m_phase = phase;
-        regs.I2C_IRQENABLE_CLR = transfer_events;
+        regs.I2C_IRQENABLE_CLR.reg = transfer_events;
         // A threshold field of zero means one byte. No RDR/XDR tail is necessary.
-        regs.I2C_BUF = clear_fifos;
-        regs.I2C_IRQSTATUS = irq::EVENTS;
-        regs.I2C_CNT = transmit ? m_tx_remaining : m_rx_remaining;
-        regs.I2C_IRQENABLE_SET = errors | irq::ARDY | (transmit ? irq::XRDY : irq::RRDY);
-        regs.I2C_CON = con::EN | con::MST | con::STT |
+        regs.I2C_BUF.reg = clear_fifos;
+        regs.I2C_IRQSTATUS.reg = irq::W1C;
+        regs.I2C_CNT.reg = transmit ? m_tx_remaining : m_rx_remaining;
+        regs.I2C_IRQENABLE_SET.reg = errors | irq::ARDY | (transmit ? irq::XRDY : irq::RRDY);
+        regs.I2C_CON.reg = con::EN | con::MST | con::STT |
                        (transmit ? con::TRX : 0u) | (with_stop ? con::STP : 0u);
     }
 
     void Master::finish_phase(Status status, Phase phase) noexcept
     {
         using namespace REGS::I2C;
-        m_regs->I2C_IRQENABLE_CLR = transfer_events;
-        m_regs->I2C_IRQSTATUS = irq::EVENTS;
+        m_regs->I2C_IRQENABLE_CLR.reg = transfer_events;
+        m_regs->I2C_IRQSTATUS.reg = irq::W1C;
         m_result.status = status;
         m_phase = phase;
     }
@@ -230,13 +230,13 @@ namespace HAL::I2C
     {
         using namespace REGS::I2C;
         auto& regs = *m_regs;
-        const uint32_t flags = regs.I2C_IRQSTATUS & transfer_events;
+        const uint32_t flags = regs.I2C_IRQSTATUS.reg & transfer_events;
         if (flags == 0 || (m_phase != Phase::Transmit && m_phase != Phase::Receive))
             return;
 
         if (flags & errors)
         {
-            m_result.irq_status = regs.I2C_IRQSTATUS_RAW | flags;
+            m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg | flags;
             const Status status = error_status(flags);
             if (status == Status::ArbitrationLost)
             {
@@ -246,9 +246,9 @@ namespace HAL::I2C
             }
             if (status == Status::Nack)
             {
-                const uint32_t control = regs.I2C_CON;
+                const uint32_t control = regs.I2C_CON.reg;
                 if (control & con::MST)
-                    regs.I2C_CON = (control & ~con::STT) | con::STP;
+                    regs.I2C_CON.reg = (control & ~con::STT) | con::STP;
                 finish_phase(status, Phase::Stop);
                 return;
             }
@@ -260,25 +260,25 @@ namespace HAL::I2C
         {
             if (m_rx_remaining == 0)
             {
-                m_result.irq_status = regs.I2C_IRQSTATUS_RAW;
+                m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg;
                 finish_phase(Status::ReceiveOverrun, Phase::Recover);
                 return;
             }
-            *m_rx++ = static_cast<uint8_t>(regs.I2C_DATA);
+            *m_rx++ = static_cast<uint8_t>(regs.I2C_DATA.reg);
             --m_rx_remaining;
-            regs.I2C_IRQSTATUS = irq::RRDY;
+            regs.I2C_IRQSTATUS.reg = irq::RRDY;
         }
 
         if (m_phase == Phase::Transmit && (flags & irq::XRDY))
         {
             if (m_tx_remaining != 0 && (flags & irq::ARDY) == 0)
             {
-                regs.I2C_DATA = *m_tx++;
+                regs.I2C_DATA.reg = *m_tx++;
                 --m_tx_remaining;
             }
             if (m_tx_remaining == 0)
-                regs.I2C_IRQENABLE_CLR = irq::XRDY;
-            regs.I2C_IRQSTATUS = irq::XRDY;
+                regs.I2C_IRQENABLE_CLR.reg = irq::XRDY;
+            regs.I2C_IRQSTATUS.reg = irq::XRDY;
         }
 
         if (flags & irq::ARDY)
@@ -291,7 +291,7 @@ namespace HAL::I2C
 
             if (m_tx_remaining != 0 || m_rx_remaining != 0)
             {
-                m_result.irq_status = regs.I2C_IRQSTATUS_RAW;
+                m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg;
                 finish_phase(Status::ShortTransfer, Phase::Recover);
                 return;
             }
@@ -306,8 +306,7 @@ namespace HAL::I2C
             const IrqGuard guard;
             if (m_phase == Phase::Idle)
                 return m_result;
-            if (m_phase == Phase::Stop && !(m_regs->I2C_CON & con::STP) &&
-                !(m_regs->I2C_IRQSTATUS_RAW & irq::BB))
+            if (m_phase == Phase::Stop && !m_regs->I2C_CON.b.STP && !m_regs->I2C_IRQSTATUS_RAW.b.BB)
             {
                 m_phase = Phase::Idle;
                 return m_result;
@@ -316,7 +315,7 @@ namespace HAL::I2C
             {
                 if (now_ms - m_started_at < m_timeout_ms)
                     return {Status::Pending};
-                m_result.irq_status |= m_regs->I2C_IRQSTATUS_RAW;
+                m_result.irq_status |= m_regs->I2C_IRQSTATUS_RAW.reg;
                 const Status status = m_result.status == Status::Nack ? Status::Nack : Status::Timeout;
                 finish_phase(status, Phase::Recover);
             }

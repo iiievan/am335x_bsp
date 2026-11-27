@@ -140,7 +140,7 @@ int main()
     if (!init_board())
         return 1;
 
-    LOG_I(tag, "BeagleBone Black I2C IRQ example, 100 kHz");
+    LOG_I(tag, "BeagleBone Black I2C IRQ example in DDR, 100 kHz");
     Board::configure_i2c0_pins();
     HAL::I2C::Master onboard{REGS::I2C::AM335x_I2C_0_BASE};
     auto status = onboard.init();
