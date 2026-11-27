@@ -52,6 +52,12 @@
     {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "i2c-eeprom",
+      "displayName": "I2C EEPROM (Ozone RTT)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_i2c_eeprom"]
     }
   ]
 }

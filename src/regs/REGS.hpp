@@ -19,6 +19,7 @@
 #include "MMCHS.hpp"
 #include "GPIO.hpp"
 #include "EDMA.hpp"
+#include "I2C.hpp"
 
 #define AM335X_CACHELINE_SIZE_MAX  (64)
 

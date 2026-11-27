@@ -57,23 +57,6 @@ namespace Board
     HAL::PINS::LCD_DATA12& UART5_RX = HAL::PINS::lcd_data12;
 
     // ========================================================================
-    // I2C0
-    // ========================================================================
-    HAL::PINS::I2C0_SDA& I2C0_SDA = HAL::PINS::i2c0_sda;
-    HAL::PINS::I2C0_SCL& I2C0_SCL = HAL::PINS::i2c0_scl;
-
-    // ========================================================================
-    // I2C1
-    // ========================================================================
-    HAL::PINS::SPI0_D1& I2C1_SDA = HAL::PINS::spi0_d1;
-    HAL::PINS::SPI0_CS0& I2C1_SCL = HAL::PINS::spi0_cs0;
-
-    // ========================================================================
-    // I2C2
-    // ========================================================================
-    HAL::PINS::SPI0_D0& I2C2_SDA = HAL::PINS::spi0_d0;
-    HAL::PINS::SPI0_SCLK& I2C2_SCL = HAL::PINS::spi0_sclk;
-
     // ========================================================================
     // SPI0
     // ========================================================================
@@ -178,6 +161,21 @@ namespace Board
     // ========================================================================
     // INITIALIZATION FUNCTIONS
     // ========================================================================
+
+    void configure_i2c0_pins() noexcept
+    {
+        REGS::CONTROL_MODULE::AM335x_CONTROL_MODULE->I2C0_pin_mux_setup();
+    }
+
+    void configure_i2c1_pins() noexcept
+    {
+        REGS::CONTROL_MODULE::AM335x_CONTROL_MODULE->I2C1_pin_mux_setup();
+    }
+
+    void configure_i2c2_pins() noexcept
+    {
+        REGS::CONTROL_MODULE::AM335x_CONTROL_MODULE->I2C2_pin_mux_setup();
+    }
 
     void init_user_leds()
     {

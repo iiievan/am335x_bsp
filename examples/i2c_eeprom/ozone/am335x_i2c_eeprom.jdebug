@@ -1,0 +1,30 @@
+void OnProjectLoad(void)
+{
+  Edit.SysVar (VAR_RTT_ENABLED, 1);
+  Project.SetDevice("AM3359");
+  Project.SetHostIF("USB", "941000024");
+  Project.SetTargetIF("JTAG");
+  Project.SetTIFSpeed("4 MHz");
+
+  Edit.SysVar("PERIPHERAL_UPDATE_INTERVAL", 0);
+  Edit.SysVar("PERIPHERAL_UPDATE_ON_HALT", 0);
+  Edit.SysVar(VAR_STARTUP_COMPLETION_POINT, "main");
+  Project.AddRTTSearchRange(0x40300000, 0x0000FC00);
+  Project.AddSvdFile("Cortex-A8.svd");
+  Project.AddSvdFile("../../../tools/AM335x.svd");
+  File.Open("../../../cmake-build-relwithdebinfo/examples/i2c_eeprom/am335x_i2c_eeprom.elf");
+  Debug.SetResetMode(RM_RESET_HALT);
+  Project.SetRTT(0);
+}
+
+void SetSramEntry(void)
+{
+  Target.SetReg("CPSR", 0xD3);
+  Target.SetReg("PC", Elf.GetEntryPointPC());
+}
+
+void AfterTargetDownload(void) { SetSramEntry(); }
+void AfterTargetReset(void) { SetSramEntry(); }
+void BeforeTargetReset(void) { Project.SetRTT(0); }
+void OnStartupComplete(void) { Project.SetRTT(1); }
+void BeforeTargetDisconnect(void) { Project.SetRTT(0); }

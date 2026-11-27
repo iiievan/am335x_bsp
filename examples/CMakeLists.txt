@@ -12,6 +12,10 @@ add_subdirectory(uart_dma)
 add_subdirectory(uart_cli)
 add_subdirectory(sd_blocks)
 
+if(TARGET am335x::log_rtt)
+    add_subdirectory(i2c_eeprom)
+endif()
+
 # The FatFs example needs ChaN's FatFs R0.16 vendored under thirdparty/ff16.
 # See examples/sd_fatfs/README.md; the example is skipped while the sources are absent so that a
 # fresh clone still builds.

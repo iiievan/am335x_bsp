@@ -46,6 +46,8 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/startup/cxx_support.cpp
                  src/hal/UART.hpp
                  src/hal/UART.cpp
+                 src/hal/I2C/I2C.cpp
+                 src/hal/I2C/i2c_interrupt_handlers.cpp
                  src/hal/EDMA/periph/UartBackend.hpp
                  src/hal/EDMA/EDMA.cpp
                  src/hal/MMCSD/MMCSD.hpp

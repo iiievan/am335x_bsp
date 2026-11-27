@@ -58,23 +58,6 @@ namespace Board
     extern HAL::PINS::LCD_DATA12& UART5_RX;   // GPIO0_8, P8.31 (Mode 4)
 
     // ========================================================================
-    // I2C0 (Internal - PMIC, Cape EEPROM)
-    // ========================================================================
-    extern HAL::PINS::I2C0_SDA& I2C0_SDA;     // GPIO3_5, P9.18 (Mode 0)
-    extern HAL::PINS::I2C0_SCL& I2C0_SCL;     // GPIO3_6, P9.17 (Mode 0)
-
-    // ========================================================================
-    // I2C1 (Available on P9.20, P9.19)
-    // ========================================================================
-    extern HAL::PINS::SPI0_D1& I2C1_SDA;      // GPIO0_4, P9.20 (Mode 2)
-    extern HAL::PINS::SPI0_CS0& I2C1_SCL;     // GPIO0_5, P9.19 (Mode 2)
-
-    // ========================================================================
-    // I2C2 (Available on P9.21, P9.22)
-    // ========================================================================
-    extern HAL::PINS::SPI0_D0& I2C2_SDA;      // GPIO0_3, P9.21 (Mode 2)
-    extern HAL::PINS::SPI0_SCLK& I2C2_SCL;    // GPIO0_2, P9.22 (Mode 2)
-
     // ========================================================================
     // SPI0 (Available on P9.17, P9.18, P9.21, P9.22)
     // ========================================================================
@@ -179,6 +162,11 @@ namespace Board
     // ========================================================================
     // INITIALIZATION FUNCTIONS
     // ========================================================================
+
+    // Board I2C routes. Configure before initializing HAL::I2C::Master.
+    void configure_i2c0_pins() noexcept; // On-board EEPROM, PMIC and HDMI.
+    void configure_i2c1_pins() noexcept; // SDA P9.18, SCL P9.17, mode 2.
+    void configure_i2c2_pins() noexcept; // SDA P9.20, SCL P9.19, mode 3.
 
     void init_user_leds();
     void init_boot_button();
