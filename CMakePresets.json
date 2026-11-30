@@ -48,6 +48,16 @@
         "AM335X_BOOT_FROM_SD": "ON",
         "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
       }
+    },
+    {
+      "name": "hdmi-bars-sd-release",
+      "displayName": "AM335x HDMI Bars SD Release",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/cmake-build-hdmi-sd-release",
+      "cacheVariables": {
+        "AM335X_BOOT_FROM_SD": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -74,6 +84,18 @@
       "displayName": "I2C EEPROM SD: MLO + APP.BIN",
       "configurePreset": "i2c-eeprom-sd-release",
       "targets": ["am335x_i2c_eeprom_sd"]
+    },
+    {
+      "name": "hdmi-bars",
+      "displayName": "HDMI Bars (Ozone RTT)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_hdmi_bars"]
+    },
+    {
+      "name": "hdmi-bars-sd",
+      "displayName": "HDMI Bars SD: MLO + APP.BIN",
+      "configurePreset": "hdmi-bars-sd-release",
+      "targets": ["am335x_hdmi_bars_sd"]
     }
   ]
 }

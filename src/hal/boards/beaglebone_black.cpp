@@ -177,6 +177,39 @@ namespace Board
         REGS::CONTROL_MODULE::AM335x_CONTROL_MODULE->I2C2_pin_mux_setup();
     }
 
+    void configure_hdmi_video_pins() noexcept
+    {
+        using namespace REGS::CONTROL_MODULE;
+        auto& ctrl = *AM335x_CONTROL_MODULE;
+        volatile conf_module_pin_reg_t* const pads[]{
+            &ctrl.conf_lcd_data0,
+            &ctrl.conf_lcd_data1,
+            &ctrl.conf_lcd_data2,
+            &ctrl.conf_lcd_data3,
+            &ctrl.conf_lcd_data4,
+            &ctrl.conf_lcd_data5,
+            &ctrl.conf_lcd_data6,
+            &ctrl.conf_lcd_data7,
+            &ctrl.conf_lcd_data8,
+            &ctrl.conf_lcd_data9,
+            &ctrl.conf_lcd_data10,
+            &ctrl.conf_lcd_data11,
+            &ctrl.conf_lcd_data12,
+            &ctrl.conf_lcd_data13,
+            &ctrl.conf_lcd_data14,
+            &ctrl.conf_lcd_data15,
+            &ctrl.conf_lcd_vsync, &ctrl.conf_lcd_hsync,
+            &ctrl.conf_lcd_pclk, &ctrl.conf_lcd_ac_bias_en
+        };
+        conf_module_pin_reg_t output{};
+        output.b.mode = PINMODE_0;
+        output.b.puden = PULL_DISABLED;
+        output.b.rxactive = INPUT_DISABLE;
+        output.b.slewctrl = FAST;
+        for (auto* pad : pads)
+            pad->reg = output.reg;
+    }
+
     void init_user_leds()
     {
         USR0.configure_as_gpio_output(HAL::PINS::e_GPMC_A5::gpio1_21);

@@ -168,6 +168,8 @@ namespace Board
     void configure_i2c1_pins() noexcept; // SDA P9.18, SCL P9.17, mode 2.
     void configure_i2c2_pins() noexcept; // SDA P9.20, SCL P9.19, mode 3.
 
+    void configure_hdmi_video_pins() noexcept; // LCD_DATA[15:0], VSYNC, HSYNC, DE and PCLK.
+
     void init_user_leds();
     void init_boot_button();
     void init_all();

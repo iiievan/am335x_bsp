@@ -14,6 +14,7 @@ add_subdirectory(sd_blocks)
 
 if(TARGET am335x::log_rtt)
     add_subdirectory(i2c_eeprom)
+    add_subdirectory(hdmi_bars)
 endif()
 
 # The FatFs example needs ChaN's FatFs R0.16 vendored under thirdparty/ff16.

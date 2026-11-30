@@ -35,6 +35,14 @@ Entry:
     ORR r0, r0, #(I_BIT | F_BIT)
     MSR cpsr_c, r0
 
+    @ Ozone can restart at Entry with the previous identity map still active.
+    @ Use physical addresses before clearing BSS, which holds the table.
+    MRC p15, 0, r1, c1, c0, #0
+    BIC r1, r1, #0x5              @ SCTLR.M and SCTLR.C
+    DSB
+    MCR p15, 0, r1, c1, c0, #0
+    ISB
+
     @ === Установка стеков для всех режимов ===
 
     @ SVC режим

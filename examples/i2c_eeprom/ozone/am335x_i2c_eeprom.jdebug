@@ -11,7 +11,6 @@ void OnProjectLoad(void)
   Edit.SysVar("RESET_ON_CONNECT", 0);
   Edit.SysVar("CPU_DISABLE_CACHES_MMU_ON_CONNECT", 0);
   Edit.SysVar("CORESIGHT_CORE_RESET_ON_CONNECT", 0);
-  Edit.SysVar(VAR_RTT_ENABLED, 1);
   Edit.SysVar(VAR_ALLOW_BMA_EMULATION, 1);
   Edit.SysVar(VAR_STARTUP_COMPLETION_POINT, "main");
   Project.AddRTTSearchRange(0x40300000, 0x00010000);

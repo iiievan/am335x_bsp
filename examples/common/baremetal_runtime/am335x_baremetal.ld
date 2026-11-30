@@ -156,6 +156,11 @@ SECTIONS
         __heap_end = .;
     } > DDR
 
+    /* Scanout buffers are filled by the application. Keep them out of APP.BIN. */
+    .framebuffer (NOLOAD) : ALIGN(64) {
+        *(.framebuffer .framebuffer.*)
+    } > DDR
+
     __end_of_memory = .;
 
     /* Символы для newlib/gcc */

@@ -1,4 +1,7 @@
 #include "hal/INTC.hpp"
+#if defined(AM335X_BAREMETAL_FLAT_MMU)
+#include "hal/MMU.hpp"
+#endif
 #include "hal/sysTimer.hpp"
 #include "log/log.h"
 #include "log/sinks/RttSink.hpp"
@@ -105,6 +108,17 @@ bool init_board() noexcept
         LOG_E("i2c_init", "Clock or watchdog setup failed");
         return false;
     }
+#if defined(AM335X_BAREMETAL_FLAT_MMU)
+    // Reuse the BSP identity map. Keep D-cache off for LCDC DMA.
+    HAL::MMU::init();
+    HAL::MMU::enable();
+    if (!HAL::MMU::is_enabled())
+    {
+        LOG_E("MMU", "Failed to enable the flat mapping");
+        return false;
+    }
+    LOG_I("MMU", "Flat mapping active, D-cache off");
+#endif
     HAL::INTC::init();
     HAL::TIMERS::sys_time.init();
     HAL::INTC::master_IRQ_enable();
