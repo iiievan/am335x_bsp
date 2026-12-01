@@ -4,7 +4,16 @@
 #endif
 #include "hal/sysTimer.hpp"
 #include "log/log.h"
+#ifndef AM335X_BAREMETAL_LOG_RTT
+#define AM335X_BAREMETAL_LOG_RTT 1
+#endif
+#if AM335X_BAREMETAL_LOG_RTT
 #include "log/sinks/RttSink.hpp"
+#endif
+#if AM335X_BAREMETAL_LOG_UART
+#include "hal/boards/beaglebone_black.hpp"
+#include "log/sinks/UartSink.hpp"
+#endif
 #include "startup/cp15.h"
 
 extern "C"
@@ -100,10 +109,22 @@ bool init_board() noexcept
     cp15_control_feature_disable(1u << 13); // Select VBAR instead of high vectors.
     cp15_vector_base_addr_set(reinterpret_cast<uint32_t>(vectors));
     cp15_DSB_ISB_sync_barrier();
+#if AM335X_BAREMETAL_LOG_RTT
     if (!HAL::LOG::rtt_backend_init())
         return false;
-
-    if (!enable_interface_clocks() || !stop_watchdog())
+#endif
+    const bool clocks_ready = enable_interface_clocks();
+#if AM335X_BAREMETAL_LOG_UART
+    if (clocks_ready)
+    {
+        auto& uart = Board::get_uart0();
+        uart.init_polling();
+        static HAL::LOG::UartSink<HAL::UART::uart0_t> sink{uart};
+        if (!sink.registered())
+            return false;
+    }
+#endif
+    if (!clocks_ready || !stop_watchdog())
     {
         LOG_E("i2c_init", "Clock or watchdog setup failed");
         return false;

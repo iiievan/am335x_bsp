@@ -49,6 +49,7 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/hal/I2C/I2C.cpp
                  src/hal/I2C/i2c_interrupt_handlers.cpp
                  src/hal/video/Edid.cpp
+                 src/hal/video/EdidReport.cpp
                  src/hal/video/Lcdc.cpp
                  src/hal/video/Tda19988.cpp
                  src/hal/EDMA/periph/UartBackend.hpp

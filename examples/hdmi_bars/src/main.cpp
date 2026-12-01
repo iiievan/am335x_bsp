@@ -1,6 +1,7 @@
 #include "hal/boards/beaglebone_black.hpp"
 #include "hal/sysTimer.hpp"
 #include "hal/video/Lcdc.hpp"
+#include "hal/video/EdidReport.hpp"
 #include "hal/video/Tda19988.hpp"
 #include "log/log.h"
 
@@ -83,6 +84,11 @@ namespace
         }
     }
 
+    void log_edid_line(void*, const char* line) noexcept
+    {
+        LOG_I("edid", "%s", line);
+    }
+
     bool probe_edid(Tda19988& chip, Edid& edid) noexcept
     {
         uint8_t buffer[Edid::block_size]{};
@@ -92,29 +98,44 @@ namespace
             report("EDID base block", chip, result);
             return false;
         }
-        dump_edid(0, buffer);
         if (!edid.accept_base(buffer))
         {
-            LOG_E(tag, "EDID base block checksum or header invalid");
+            LOG_E(tag, "EDID base header, revision or checksum invalid");
+            dump_edid(0, buffer);
             return false;
         }
+
         const unsigned extensions = edid.extension_count();
         LOG_I(tag, "EDID base OK; extensions=%u", extensions);
-        constexpr unsigned max_extensions = 2;
-        if (extensions > max_extensions)
-            LOG_W(tag, "Reading first %u EDID extensions", max_extensions);
-        for (unsigned block = 1; block <= extensions && block <= max_extensions; ++block)
+        const EdidReport decoded{log_edid_line};
+        decoded.display(edid.display());
+        if (AM335X_HDMI_EDID_HEX)
+            dump_edid(0, buffer);
+
+        unsigned valid_extensions = 0;
+        for (unsigned block = 1; block <= extensions; ++block)
         {
-            result = chip.read_edid(block, buffer);
+            result = chip.read_edid(static_cast<uint8_t>(block), buffer);
             if (result != Tda19988::Status::Ok)
             {
+                LOG_W(tag, "EDID extension %u could not be read", block);
                 report("EDID extension", chip, result);
                 continue;
             }
-            dump_edid(block, buffer);
-            if (!edid.accept_extension(buffer))
-                LOG_W(tag, "Ignoring invalid EDID extension %u", block);
+
+            Edid::Extension view{};
+            if (!edid.accept_extension(buffer, &view))
+            {
+                LOG_W(tag, "EDID extension %u has an invalid checksum or block length", block);
+                dump_edid(block, buffer);
+                continue;
+            }
+            ++valid_extensions;
+            decoded.extension(block, view);
+            if (AM335X_HDMI_EDID_HEX || view.tag != 0x02)
+                dump_edid(block, buffer);
         }
+        LOG_I(tag, "EDID: extensions accepted %u/%u", valid_extensions, extensions);
         return true;
     }
 

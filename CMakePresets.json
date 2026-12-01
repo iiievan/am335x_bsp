@@ -51,12 +51,25 @@
     },
     {
       "name": "hdmi-bars-sd-release",
-      "displayName": "AM335x HDMI Bars SD Release",
+      "displayName": "AM335x HDMI Bars SD Release (RTT)",
       "inherits": "release",
       "binaryDir": "${sourceDir}/cmake-build-hdmi-sd-release",
       "cacheVariables": {
         "AM335X_BOOT_FROM_SD": "ON",
-        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON",
+        "AM335X_HDMI_LOG": "RTT"
+      }
+    },
+    {
+      "name": "hdmi-bars-sd-uart-release",
+      "displayName": "AM335x HDMI Bars SD Release (UART0)",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/cmake-build-hdmi-sd-uart-release",
+      "cacheVariables": {
+        "AM335X_BOOT_FROM_SD": "ON",
+        "AM335X_HDMI_LOG": "UART0",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "OFF",
+        "AM335X_FREERTOS_LOG_RTT": "OFF"
       }
     }
   ],
@@ -93,8 +106,14 @@
     },
     {
       "name": "hdmi-bars-sd",
-      "displayName": "HDMI Bars SD: MLO + APP.BIN",
+      "displayName": "HDMI Bars SD: MLO + APP.BIN (RTT)",
       "configurePreset": "hdmi-bars-sd-release",
+      "targets": ["am335x_hdmi_bars_sd"]
+    },
+    {
+      "name": "hdmi-bars-sd-uart",
+      "displayName": "HDMI Bars SD: MLO + APP.BIN (UART0)",
+      "configurePreset": "hdmi-bars-sd-uart-release",
       "targets": ["am335x_hdmi_bars_sd"]
     }
   ]

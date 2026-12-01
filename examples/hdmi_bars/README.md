@@ -1,79 +1,138 @@
-# HDMI на BeagleBone Black Rev C
+# HDMI Bars и отчёт EDID на BeagleBone Black Rev C
 
-Пример выводит неподвижные полосы RGB565 из DDR. Слева направо ожидаются
-белая, жёлтая, голубая, зелёная, пурпурная, красная, синяя и чёрная полосы.
-Выбор режима происходит по EDID подключённого экрана. Пример ждёт HPD
-до пяти секунд после запуска, поэтому удобнее включить питание панели
-и подключить HDMI до старта.
+Пример выбирает совместимый видеорежим по EDID и выводит восемь полос
+RGB565. Слева направо идут белая, жёлтая, голубая, зелёная, пурпурная,
+красная, синяя и чёрная. Отчёт о панели доступен через RTT или UART0.
 
-## Запуск
+## Проверенная связка
 
-Скопируй содержимое `source-overlay/` в корень BSP с установленным
-обновлением I²C EEPROM для DDR. Если уже менял `CMakePresets.json`,
-перенеси из архива пресеты `hdmi-bars`, `hdmi-bars-sd-release` и
-`hdmi-bars-sd`.
-
-| Запуск | Configure preset | Build preset | Проект Ozone |
-|---|---|---|---|
-| JTAG | AM335x RelWithDebInfo | HDMI Bars (Ozone RTT) | `ozone/am335x_hdmi_bars.jdebug` |
-| microSD | AM335x HDMI Bars SD Release | HDMI Bars SD: MLO + APP.BIN | `ozone/am335x_hdmi_bars_sd_attach.jdebug` |
-
-При JTAG выбери **Download & Reset**, затем **Run**. Проект использует
-`tools/AM335x_DDR_Init.jlinkscript` и читает RTT 0. Для пошаговой
-отладки собери ELF у себя. Если J-Link отличается от адаптера в предыдущем
-примере, замени серийный номер в `Project.SetHostIF`.
-
-Для автономного запуска положи
-`cmake-build-hdmi-sd-release/examples/bootloader/MLO` и
-`cmake-build-hdmi-sd-release/examples/hdmi_bars/APP.BIN` в корень
-подготовленного FAT32-раздела. После загрузки для чтения RTT используй
-**Attach & Halt Program** в проекте для microSD, затем **Run**.
-
-## Разводка
-
-На BBB Rev C выводы AM335x `LCD_DATA[15:0]`, `LCD_PCLK`, `LCD_VSYNC`,
-`LCD_HSYNC` и `LCD_DE` идут на U11 TDA19988 в режиме mux 0.
-`LCD_DE` соответствует площадке `lcd_ac_bias_en`. Эти сигналы также
-выходят на P8.27–P8.46. В присланном netlist Repliclay этот диапазон
-выводов P8 свободен. На I²C0 адрес `0x34` включает блок HDMI, адрес
-`0x70` обслуживает регистры передатчика. По I²C передаются настройки TDA19988 и прочитанный EDID.
-Передатчик получает EDID через отдельный DDC-интерфейс. Источники — `BBB_revC0.NET`, `struct.NET` и
-[BeagleBone Black SRM](https://docs.beagleboard.org/boards/beaglebone/black/ch06.html).
-
-## Память
-
-Пример включает MMU штатными функциями BSP. Адреса отображены
-как VA = PA, DDR описана как Normal, периферия как Device/XN,
-а OCMC с буфером RTT как некэшируемая Normal. Кэш данных выключен,
-поэтому LCDC читает палитру и кадр из DDR после записи процессором
-и барьера перед запуском DMA. Адрес и граница кадра задаются в
-`LCDDMA_FB0_BASE` и `LCDDMA_FB0_CEILING`. Это собственный DMA
-контроллера LCDC. Он подаёт пиксели в FIFO растра, а LCDC гонит RGB565
-на параллельный вход TDA19988.
-
-## Что смотреть в RTT
-
-| Строка | Что подтвердилось |
+| Компонент | Что было на стенде |
 |---|---|
-| `Flat mapping active, D-cache off` | BSP включил MMU, бит SCTLR.M равен 1 |
-| `TDA19988 ID=0x0301` | CEC включил видеоблок и тот отвечает на I²C0. В ID возможны дополнительные биты функций |
-| `HPD=1` | Панель подняла Hot Plug Detect |
-| `EDID base OK` | Прочитан базовый EDID с корректной контрольной суммой |
-| `Mode …` | Выбран прогрессивный режим из EDID |
-| `LCDC EOF0` | DMA LCDC обработал первый кадр RGB565 |
-| `HDMI video configured` | Завершилось программирование передатчика. Изображение проверяется на самой панели |
+| Плата | BeagleBone Black Rev C с HDMI-передатчиком NXP TDA19988. Считанный ID `0x0331` |
+| Панель | 7-дюймовая LCD, маркировка `7inch LCD Display-C Rev3.3`. Имя в EDID `MPI7002`, код производителя `MPI`, код изделия `0x7002` |
+| Видео | HDMI панели соединён с micro-HDMI BBB. Режим из EDID 1024×600, PCLK 49 МГц, 1312 тактов на строку и 622 строки на кадр. Частота кадров 60,04 Гц |
+| Питание панели | 5 В через один micro-USB. На стенде использовалось внешнее USB-питание. Для видеотеста переключатель Backlight должен быть включён |
+| Сенсор | Отдельный USB HID с VID/PID `0483:5750`. Пример показывает только видео и отчёт EDID |
 
-При отсутствии совместимого режима лог сохраняет сырой EDID.
-В этой версии поддерживаются прогрессивные режимы до 85 МГц с шириной
-кратной 16, максимальным буфером 1280×1024 и таймингами, которые помещаются
-в поля LCDC. Читаются базовый блок и до двух расширений. Из CTA
-распознаются 480p, 576p и 720p50/60, а также VGA 640×480.
-Если EDID описывает HDMI-приёмник, передаётся AVI InfoFrame.
-Формат вывода — RGB-видео.
+Сигналы `LCD_DATA[15:0]`, `LCD_PCLK`, `LCD_HSYNC`, `LCD_VSYNC` и `LCD_DE`
+выходят из AM335x на встроенный передатчик. Пример выставляет для них mux 0.
+`LCD_DE` соответствует площадке `lcd_ac_bias_en`. Те же выводы доступны на
+P8.27–P8.46. Этот диапазон свободен в проверенной разводке Repliclay.
+Включи питание панели и подключи HDMI до запуска. Пример ждёт HPD до пяти
+секунд.
+
+Размер и дата в отчёте взяты из байтов EDID. Например, эта панель
+объявляет размер 41×26 см в базовом блоке, хотя физически она 7-дюймовая.
+Для выбора вывода пример использует тайминги, а не заявленный размер.
+
+## Сборка и запуск
+
+| Как запускаем | Configure preset в VS Code | Build preset в VS Code |
+|---|---|---|
+| Ozone + J-Link, RTT | AM335x RelWithDebInfo | HDMI Bars (Ozone RTT) |
+| microSD, RTT | AM335x HDMI Bars SD Release (RTT) | HDMI Bars SD: MLO + APP.BIN (RTT) |
+| microSD, UART0 | AM335x HDMI Bars SD Release (UART0) | HDMI Bars SD: MLO + APP.BIN (UART0) |
+
+Настройка CMake `AM335X_HDMI_LOG` принимает `RTT`, `UART0` и `BOTH`.
+Для `RTT` и `BOTH` нужен `AM335X_BSP_ENABLE_RTT_BACKEND=ON`. Для UART0
+доступен отдельный пресет с отключённым RTT. Чтобы дополнительно печатать
+успешно разобранные блоки EDID в hex, включи `AM335X_HDMI_EDID_HEX`.
+По умолчанию текстовый отчёт идёт первым, а hex выводится для неизвестных
+расширений и повреждённых блоков. RTT пишет без ожидания читателя.
+Для длинного EDID открой RTT до запуска приложения или используй UART0.
+
+### Ozone и RTT
+
+Открой `examples/hdmi_bars/ozone/am335x_hdmi_bars.jdebug`.
+Выбери **Download & Reset**, открой RTT и нажми **Run**. Проект вызывает
+`tools/AM335x_DDR_Init.jlinkscript` для настройки DDR и читает канал RTT 0
+из OCMC. Если используется другой J-Link, поправь серийный номер в
+`Project.SetHostIF`.
+
+### microSD и UART0
+
+В корень подготовленного FAT32-раздела положи `MLO` из
+`cmake-build-hdmi-sd-uart-release/examples/bootloader/` и `APP.BIN` из
+`cmake-build-hdmi-sd-uart-release/examples/hdmi_bars/`. Если на карте уже
+есть рабочий MLO этого BSP, достаточно заменить `APP.BIN`.
+
+Подключи USB–TTL с логическими уровнями **3,3 В** к колодке **J1** BBB.
+Для чтения лога достаточно общего GND (J1.1) и RX адаптера к TX платы (J1.5).
+Подключи терминал к COM-порту адаптера (например, COM5) с настройками
+**115200, 8N1, flow control None**. Открой терминал перед включением BBB.
+Питание платы остаётся отдельным.
+
+Для microSD с RTT возьми файлы из соответствующих папок
+`cmake-build-hdmi-sd-release/`. Для чтения приложения используй
+`examples/hdmi_bars/ozone/am335x_hdmi_bars_sd_attach.jdebug` и
+**Attach & Halt Program → Run**.
+
+## Что и зачем инициализируется
+
+| Шаг | Где | Действие |
+|---|---|---|
+| 1. DDR и вход в приложение | MLO или J-Link DDR script, затем `Entry` | MLO в SRAM настраивает DDR, читает `APP.BIN` с microSD, проверяет CRC и передаёт управление на `0x80000000`. При JTAG DDR готовит скрипт, ELF загружает Ozone. `Entry` задаёт стеки, очищает BSS и запускает конструкторы C++ |
+| 2. Плата и диагностика | `init_board()` | Ставит векторы исключений, запускает выбранный канал лога, интерфейсные клоки и отключает watchdog. BSP включает плоское отображение VA = PA. DDR имеет тип Normal, периферия — Device/XN, буфер RTT расположен в некэшируемой OCMC. D-cache выключен для видимости записей CPU со стороны LCDC DMA после барьера. AINTC и системный таймер дают IRQ и отсчёт тайм-аутов |
+| 3. HDMI-передатчик | `Board::configure_i2c0_pins()`, `Tda19988::init()` | Поднимает I²C0. Запись в служебный блок по адресу `0x34` включает HDMI-ядро и детектор подключения. Затем драйвер сбрасывает DDC и видеоблок, читает ID по адресу `0x70` и настраивает опорный такт сериализатора и DDC. Видеовходы пока закрыты |
+| 4. Панель и её режимы | `wait_for_panel()`, `probe_edid()` | Читает HPD и RX_SENSE. После HPD выдерживает 110 мс для готовности DDC. TDA19988 получает EDID по DDC из панели, а CPU забирает его по I²C0 из буфера передатчика. Парсер проверяет сигнатуру, длины и контрольные суммы и передаёт данные в отчёт |
+| 5. Кадр и развёртка | `Edid::best_mode()`, `draw_bars()`, `Lcdc::start()` | Выбирает режим, рисует RGB565 в DDR, выставляет pinmux и настраивает DISP DPLL и тайминги LCDC. LCDC сначала читает 32-байтный заголовок палитры, затем использует `LCDDMA_FB0_BASE` и `LCDDMA_FB0_CEILING` для непрерывного чтения кадра своим DMA. `EOF0` означает, что DMA обработал первый буфер |
+| 6. HDMI на кабеле | `Tda19988::start_video()` | Программирует RGB-вход, полярности и отсчёт таймингов TDA19988. Для HDMI включает AVI InfoFrame. Открывает видеовходы. После выхода из `main()` CPU переходит в WFI, а LCDC и TDA19988 продолжают вывод |
+
+I²C0 используется для управления TDA19988 и чтения его буфера EDID.
+Пиксели идут из DDR через собственный DMA LCDC, его FIFO и параллельные
+линии RGB565 в TDA19988. Сериализатор передаёт их по HDMI.
+
+## Что разбирает EDID и что выбирает BSP
+
+- Базовый блок EDID 1.0–1.4 даёт PnP-код производителя, код изделия,
+  числовой и текстовый серийные номера, имя, дату или год модели,
+  параметры входа, размер, гамму, цветовые координаты, DPMS и,
+  если присутствует, диапазон частот с типом GTF/CVT. Из режимов
+  печатаются established timings, standard timings и подробные DTD.
+- Все расширения, объявленные в базовом блоке, читаются по одному.
+  E-DDC использует два блока на сегмент. Для CTA-861 отчёт показывает
+  VIC и признак native, DTD, аудиоформаты, частоты дискретизации и
+  расположение динамиков, HDMI/HDMI Forum, CEC-адрес, deep color,
+  TMDS, SCDC, цветовые форматы и основные признаки HDR. Для неизвестного
+  VIC сохраняется его номер. Незнакомые блоки и неполностью разобранные
+  возможности можно сверить по hex.
+- `Edid` собирает типизированный `DisplayInfo` и предоставляет
+  проверенное представление очередного расширения. `EdidReport`
+  форматирует строки через callback. Только приложение направляет их
+  в свой логгер. После чтения следующего блока прежнее представление
+  расширения больше использовать нельзя.
+- Сначала выбирается подходящий базовый DTD, затем поддерживаемый
+  native CTA VIC, CTA DTD, обычный CTA VIC и известный VESA-режим.
+  Вывод ограничен прогрессивным RGB565, максимумом 1280×1024, частотой
+  пикселей 25–85 МГц, шириной кратной 16 и допустимыми полями LCDC.
+  Режимы 1080p, 4K или interlaced могут появиться в отчёте как возможности
+  панели. Формула GTF/CVT и диапазоны используются для диагностики.
+  Тайминги на их основе пример самостоятельно не синтезирует.
+- EDID 1.x содержит версию формата и объявленные возможности экрана.
+  Универсальных полей для версии прошивки и настройки яркости/OSD
+  у базового EDID нет. Дополнительные сведения могут быть в DisplayID
+  или данных производителя. Эти расширения распознаются по тегу и
+  печатаются в hex. Управление параметрами монитора относится к DDC/CI.
+  Аудио, HDR и USB-тач текущая демонстрация не активирует.
+
+## Ожидаемые строки
+
+| Строка | Что проверено |
+|---|---|
+| `Flat mapping active, D-cache off` | MMU включён, D-cache выключен |
+| `TDA19988 ID=0x0331` | Передатчик проснулся и ответил по I²C0 |
+| `HPD=1 RX_SENSE=1` | Панель сообщила о подключении |
+| `EDID base OK; extensions=1` | Прочитан базовый блок проверенной панели |
+| `Display MPI7002, manufacturer=MPI, product=0x7002, EDID 1.3` | Данные экрана разобраны |
+| `Mode 1024x600, pixel clock requested 49000 kHz` | Выбран совместимый режим |
+| `LCDC EOF0, pixel clock 49000000 Hz` | DMA обработал первый кадровый буфер |
+| `HDMI video configured` | Настройка передатчика завершилась. Изображение проверяется на экране |
 
 ## Источники
 
 - [TI AM335x TRM, §8.1.6.10 и глава 13](https://www.ti.com/lit/ug/spruh73q/spruh73q.pdf)
-- [BeagleBone Black System Reference Manual, HDMI Interface](https://docs.beagleboard.org/boards/beaglebone/black/ch06.html)
-- [Linux TDA998x, регистры CEC, DDC и видеотайминга](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/2b414a95b8f7307d42173ba9e580d6d3e2bcbfce/drivers/gpu/drm/bridge/tda998x_drv.c)
-- [TI Processor SDK, LCDC](https://software-dl.ti.com/processor-sdk-linux/esd/docs/latest/linux/Foundational_Components/Kernel/Kernel_Drivers/Display/LCDC.html)
+- [BeagleBone Black SRM, HDMI и UART](https://docs.beagleboard.org/boards/beaglebone/black/ch06.html)
+- [BeagleBone Cookbook, Serial Debug J1](https://docs.beagleboard.org/books/beaglebone-cookbook/05tips/tips.html)
+- [VESA E-EDID Release A, Revision 2](https://glenwing.github.io/docs/VESA-EEDID-A2.pdf)
+- [edid-decode, поля CTA-861](https://android.googlesource.com/platform/external/edid-decode/+/26aacd37bcb52761ec3522e87e750164d99b0ec3/parse-cta-block.cpp)
+- [Linux TDA998x, CEC, DDC и видеотайминги](https://linux.googlesource.com/linux/kernel/git/torvalds/linux/+/2b414a95b8f7307d42173ba9e580d6d3e2bcbfce/drivers/gpu/drm/bridge/tda998x_drv.c)
