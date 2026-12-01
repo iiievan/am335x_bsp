@@ -9,11 +9,9 @@ namespace HAL::VIDEO
         using namespace REGS::LCDC;
         using namespace REGS::PRCM;
 
-        auto& lcdc() noexcept { return *reinterpret_cast<Registers*>(AM335x_LCDC_BASE); }
-
         constexpr unsigned pixel_divider = 2;
         constexpr uint32_t reference_hz = 1'000'000; // BBB OSC0: 24 MHz divided by 24.
-        constexpr uint32_t interrupts = 0x36Fu; // All defined status/enable bits, excluding 4 and 7.
+        constexpr uint32_t all_irq_sources = 0x36Fu; // Write-one command for all defined IRQ sources.
 
         struct ClockPlan
         {
@@ -64,7 +62,10 @@ namespace HAL::VIDEO
             if (!wait_for(now_ms, 10, [&] { return wkup.IDLEST_DPLL_DISP.b.ST_MN_BYPASS != 0; }))
                 return false;
 
-            wkup.CLKSEL_DPLL_DISP.reg = (plan.multiplier << 8) | 23u;
+            CLKSEL_DPLL_DISP_reg_t clock_select{};
+            clock_select.b.DPLL_MULT = plan.multiplier;
+            clock_select.b.DPLL_DIV = 23; // Divide the 24 MHz reference by 24.
+            wkup.CLKSEL_DPLL_DISP.reg = clock_select.reg;
             wkup.DIV_M2_DPLL_DISP.b.DPLL_CLKOUT_DIV = plan.divider;
             wkup.CLKMODE_DPLL_DISP.b.DPLL_EN = DPLL_LOCKMODE;
             if (!wait_for(now_ms, 20, [&] { return wkup.IDLEST_DPLL_DISP.b.ST_DPLL_CLK != 0; }))
@@ -76,7 +77,7 @@ namespace HAL::VIDEO
             return wait_for(now_ms, 10, [&] { return per.LCDC_CLKCTRL.b.IDLEST == IDLEST_FUNC; });
         }
 
-        void set_timing(Registers& regs, const Mode& mode) noexcept
+        void set_timing(AM335x_LCDC_Type& regs, const Mode& mode) noexcept
         {
             const unsigned h_sync = mode.h_sync - 1u;
             const unsigned h_front = mode.h_front - 1u;
@@ -84,29 +85,29 @@ namespace HAL::VIDEO
             const unsigned width = mode.width / 16u - 1u;
             const unsigned height = mode.height - 1u;
 
-            Timing0 horizontal{};
-            horizontal.b.PPL_LSB = width & 0x3Fu;
-            horizontal.b.PPL_MSB = width >> 6;
+            LCDC_RASTER_TIMING_0_reg_t horizontal{};
+            horizontal.b.PPLLSB = width & 0x3Fu;
+            horizontal.b.PPLMSB = width >> 6;
             horizontal.b.HSW = h_sync & 0x3Fu;
             horizontal.b.HFP = h_front & 0xFFu;
             horizontal.b.HBP = h_back & 0xFFu;
 
-            Timing1 vertical{};
+            LCDC_RASTER_TIMING_1_reg_t vertical{};
             vertical.b.LPP = height & 0x3FFu;
             vertical.b.VSW = mode.v_sync - 1u;
             vertical.b.VFP = mode.v_front;
             vertical.b.VBP = mode.v_back;
 
-            Timing2 signals{};
-            signals.b.HSW_MSB = h_sync >> 6;
-            signals.b.HFP_MSB = h_front >> 8;
-            signals.b.HBP_MSB = h_back >> 8;
-            signals.b.LPP_MSB = height >> 10;
+            LCDC_RASTER_TIMING_2_reg_t signals{};
+            signals.b.HSW_HIGHBITS = h_sync >> 6;
+            signals.b.HFP_HIGHBITS = h_front >> 8;
+            signals.b.HBP_HIGHBITS = h_back >> 8;
+            signals.b.LPP_B10 = height >> 10;
             signals.b.IHS = !mode.h_positive;
             signals.b.IVS = !mode.v_positive;
-            signals.b.IPC = 1;
-            signals.b.SYNC_EDGE_EN = 1;
-            signals.b.SYNC_FALL = 1;
+            signals.b.IPC = LCDC_CLOCK_FALLING;
+            signals.b.PHSVS_ON_OFF = 1;
+            signals.b.PHSVS_RF = LCDC_CLOCK_FALLING;
             signals.b.ACB = 255;
 
             regs.RASTER_TIMING_0.reg = horizontal.reg;
@@ -131,51 +132,73 @@ namespace HAL::VIDEO
         if (!plan.pixel_hz || !enable_lcd_clock(plan, now_ms))
             return Status::ClockTimeout;
 
-        auto& regs = lcdc();
+        auto& regs = *AM335X_LCDC;
         m_powered = true;
         m_pixel_hz = plan.pixel_hz;
         regs.RASTER_CTRL.reg = 0;
-        regs.CLKC_ENABLE = 0x07u;
-        regs.CLKC_RESET = 1u << 3; // Assert main reset before programming the raster.
+        LCDC_CLKC_ENABLE_reg_t clocks{};
+        clocks.b.CORE_CLK_EN = 1;
+        clocks.b.LIDD_CLK_EN = 1;
+        clocks.b.DMA_CLK_EN = 1;
+        regs.CLKC_ENABLE.reg = clocks.reg;
+
+        LCDC_CLKC_RESET_reg_t reset{};
+        reset.b.MAIN_RST = 1;
+        regs.CLKC_RESET.reg = reset.reg;
         const auto reset_at = now_ms();
         while (now_ms() == reset_at)
             __asm__ volatile("nop");
-        regs.CLKC_RESET = 0;
-        regs.CLKC_ENABLE = 0x07u;
-        regs.IRQENABLE_CLEAR = interrupts;
-        regs.IRQSTATUS = interrupts;
-        regs.CTRL = (pixel_divider << 8) | 0x03u; // Raster mode, auto-restart after underflow.
-        regs.LCDDMA_CTRL = 4u << 4; // Single framebuffer and bursts of 16 words.
+        regs.CLKC_RESET.reg = 0;
+        regs.CLKC_ENABLE.reg = clocks.reg;
+        regs.IRQENABLE_CLEAR.reg = all_irq_sources;
+        regs.IRQSTATUS.reg = all_irq_sources;
+
+        LCDC_CTRL_reg_t controller{};
+        controller.b.CLKDIV = pixel_divider;
+        controller.b.MODESEL = LCDC_MODE_RASTER;
+        controller.b.AUTO_UFLOW_RESTART = 1;
+        regs.CTRL.reg = controller.reg;
+
+        LCDC_LCDDMA_CTRL_reg_t dma{};
+        dma.b.FRAME_MODE = LCDC_DMA_SINGLE_FRAME;
+        dma.b.BURST_SIZE = LCDC_DMA_BURST_16_WORDS;
+        regs.LCDDMA_CTRL.reg = dma.reg;
         set_timing(regs, mode);
 
         // A 32-byte palette header selects true color; pixel DMA then
         // operates in data-only mode. Example keeps both buffers uncached.
         alignas(32) static uint16_t palette[16]{0x4000};
         const auto palette_address = reinterpret_cast<uintptr_t>(palette);
-        regs.LCDDMA_FB0_BASE = palette_address;
-        regs.LCDDMA_FB0_CEILING = palette_address + sizeof(palette) - 1u;
-        RasterControl control{};
-        control.b.LCDTFT = 1;
+        regs.LCDDMA_FB0_BASE.reg = static_cast<uint32_t>(palette_address);
+        // Only bits [31:2] are implemented. Use the word containing the last palette byte.
+        regs.LCDDMA_FB0_CEILING.reg = static_cast<uint32_t>(palette_address + sizeof(palette) - sizeof(uint32_t));
+        LCDC_RASTER_CTRL_reg_t control{};
+        control.b.LCDTFT = LCDC_PANEL_TFT;
         control.b.REQDLY = 128;
-        control.b.PALMODE = 1;
+        control.b.PALMODE = LCDC_LOAD_PALETTE_ONLY;
         control.b.LCDEN = 1;
         cp15_DSB_barrier();
         regs.RASTER_CTRL.reg = control.reg;
 
-        const bool ready = wait_for(now_ms, 60, [&] { return regs.IRQSTATUS_RAW & palette_loaded; });
+        const bool ready = wait_for(now_ms, 60, [&] {
+            return LCDC_IRQ_reg_t{regs.IRQSTATUS_RAW.reg}.b.PALETTE_LOADED != 0;
+        });
         control.b.LCDEN = 0;
         regs.RASTER_CTRL.reg = control.reg;
         if (!ready)
             return Status::PaletteTimeout;
 
-        regs.IRQSTATUS = interrupts;
-        regs.LCDDMA_FB0_BASE = address;
-        regs.LCDDMA_FB0_CEILING = address + frame_pixels * sizeof(*pixels); // Rev 2 exclusive ceiling.
-        control.b.PALMODE = 2;
+        regs.IRQSTATUS.reg = all_irq_sources;
+        regs.LCDDMA_FB0_BASE.reg = static_cast<uint32_t>(address);
+        // Rev 2 data-only scanout uses the aligned byte address past the frame.
+        regs.LCDDMA_FB0_CEILING.reg = static_cast<uint32_t>(address + frame_pixels * sizeof(*pixels));
+        control.b.PALMODE = LCDC_LOAD_DATA_ONLY;
         control.b.LCDEN = 1;
         cp15_DSB_barrier();
         regs.RASTER_CTRL.reg = control.reg;
-        if (!wait_for(now_ms, 120, [&] { return regs.IRQSTATUS_RAW & eof0; }))
+        if (!wait_for(now_ms, 120, [&] {
+            return LCDC_IRQ_reg_t{regs.IRQSTATUS_RAW.reg}.b.EOF0 != 0;
+        }))
         {
             stop();
             return Status::FrameTimeout;
@@ -186,12 +209,12 @@ namespace HAL::VIDEO
     void Lcdc::stop() noexcept
     {
         if (m_powered)
-            lcdc().RASTER_CTRL.reg = 0;
+            AM335X_LCDC->RASTER_CTRL.reg = 0;
     }
 
     uint32_t Lcdc::raw_status() const noexcept
     {
-        return m_powered ? lcdc().IRQSTATUS_RAW : 0;
+        return m_powered ? AM335X_LCDC->IRQSTATUS_RAW.reg : 0;
     }
 
     const char* status_name(Lcdc::Status status) noexcept

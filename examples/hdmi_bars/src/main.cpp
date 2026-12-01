@@ -192,9 +192,9 @@ int main()
     }
 
     wait_ms(200);
-    const auto irq = lcd.raw_status();
-    if (irq & (REGS::LCDC::fifo_underflow | REGS::LCDC::sync_lost))
-        LOG_W(tag, "LCDC underflow or sync lost (IRQ_RAW=%04lX)", static_cast<unsigned long>(irq));
+    const REGS::LCDC::LCDC_IRQ_reg_t irq{lcd.raw_status()};
+    if (irq.b.FIFO_UNDERFLOW || irq.b.SYNC_LOST)
+        LOG_W(tag, "LCDC underflow or sync lost (IRQ_RAW=%04lX)", static_cast<unsigned long>(irq.reg));
     LOG_I(tag, "HDMI video configured; check the panel for eight color bars");
     return 0; // Shared runtime leaves DMA scanout running in its WFI loop.
 }
