@@ -66,7 +66,7 @@ void OnProjectLoad (void)
   Project.AddSvdFile("Cortex-A8.svd");
   Project.AddSvdFile ("../../../tools/AM335x.svd");
 
-  File.Open("../../../cmake-build-debug/examples/uart_cli/am335x_uart_cli.elf");
+  File.Open("../../../cmake_build_debug/uart_cli/am335x_uart_cli.elf");
   // File.Open may auto-detect RTT. Keep capture off until startup completion.
   SetRtt(0);
 
@@ -183,7 +183,7 @@ void TargetDownload (void)
    }
 
    // Загружаем ELF (он сам разложит секции по нужным адресам, включая 0x80000000)
-   Exec.Download("../../../cmake-build-debug/examples/uart_cli/am335x_uart_cli.elf");
+   Exec.Download("../../../cmake_build_debug/uart_cli/am335x_uart_cli.elf");
 }
 
 /*********************************************************************

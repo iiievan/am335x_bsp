@@ -25,9 +25,4 @@ add_am335x_firmware(${UART_CLI_TARGET}
         COMPILE_DEFINITIONS
         AM335X_BAREMETAL=1
         UART_CLI_EXAMPLE=1
-
-        GENERATE_HEX
-        GENERATE_BIN
 )
-
-set_target_properties(${UART_CLI_TARGET} PROPERTIES SUFFIX ".elf")

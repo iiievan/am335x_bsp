@@ -19,12 +19,4 @@ add_am335x_firmware(${SD_BLOCKS_TARGET}
 
         COMPILE_DEFINITIONS
         AM335X_BAREMETAL=1
-
-        GENERATE_HEX
-        GENERATE_BIN
-)
-
-set_target_properties(${SD_BLOCKS_TARGET}
-        PROPERTIES
-        SUFFIX ".elf"
 )

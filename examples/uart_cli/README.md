@@ -1,138 +1,112 @@
-# UART0 CLI and automated tests
+# uart_cli — терминал и тесты UART0
 
-This bare-metal example verifies UART0 in three transport modes:
+Пример запускает интерактивную командную строку на UART0 BeagleBone Black.
+Из неё можно проверить опрос для TX/RX, приём по прерыванию с передачей
+опросом и обмен через EDMA. Для автоматических тестов в комплекте есть
+Python-скрипты. Диагностика прошивки выводится в RTT.
 
-- polling TX and polling RX;
-- polling TX and interrupt-driven RX;
-- EDMA TX and EDMA RX on channels 26 and 27.
+## Подключение
 
-All three transports are selected on the same RAII `uart0_t` object. DMA is an
-internal `hal/detail` backend; application code does not create or coordinate a
-second channel-owning wrapper:
+Подключи USB–TTL-адаптер с уровнями сигналов **3,3 В** к J1 на
+обесточенной плате.
 
-```cpp
-auto& uart = Board::get_uart0();
-uart.init_polling();
-(void)uart.init_interrupt(on_byte);
-(void)uart.init_dma();
-(void)uart.read(buffer, size);
-(void)uart.write(buffer, size);
+| Контакт J1 | Сигнал платы | Контакт адаптера |
+|---|---|---|
+| 1 (у белой метки) | GND | GND |
+| 4 | UART0 RX | TX |
+| 5 | UART0 TX | RX |
+
+Оставь VCC адаптера свободным. Питание подай на плату отдельно.
+[Распиновка J1 в руководстве BeagleBone Black](https://docs.beagleboard.org/boards/beaglebone/black/ch07.html#serial-header).
+
+Открой свой порт в PuTTY или другом терминале. Настройки — **115200, 8N1,
+без управления потоком**. В PuTTY поставь **Local echo** и **Local line editing**
+в **Force off**. В Linux можно открыть порт через `tio`.
+
+```sh
+tio -b 115200 -m OCRNL,ODELBS /dev/ttyUSB0
 ```
 
-Changing mode releases the previous mode's interrupt and EDMA resources before
-acquiring the new ones. A failed DMA initialization rolls the object back to a
-usable polling state. DMA implementation details live in
-`hal/EDMA/detail/UartBackend.hpp`; applications do not include that header
-directly.
+Флаги `tio` настраивают Enter и Delete. При необходимости подставь свой порт.
 
-## Source layout
+## Сборка и запуск
 
-The entry point only initializes the board, registers commands and starts the
-shell. The reusable shell is independent of UART0 and accepts any console type
-that provides `get_char`, `put_char`, `put_string` and `put_data`:
+Во всех конфигурациях цель одна — `am335x_uart_cli`.
+[Общая инструкция по сборке](../../START_HERE.md).
 
-```text
-src/
-├── main.cpp
-├── shell/
-│   ├── console.hpp
-│   ├── line_editor.hpp / line_editor.cpp
-│   └── shell.hpp / shell.cpp
-└── tests/
-    ├── uart_tests.hpp
-    ├── polling_tests.cpp
-    ├── interrupt_tests.cpp
-    ├── dma_tests.cpp
-    └── test_protocol.cpp
-```
+| Конфигурация | Каталог от корня BSP | Что использовать |
+|---|---|---|
+| **AM335x Debug** | `cmake_build_debug/uart_cli/` | `am335x_uart_cli.elf` для Ozone |
+| **AM335x Release** | `cmake_build_release/uart_cli/` | `MLO` и `APP.BIN` для microSD |
+| **AM335x RelWithDebInfo** | `cmake_build_relwithdebinfo/uart_cli/` | Пара файлов для microSD и ELF с символами |
 
-Commands are registered as visible or hidden. Hidden automation commands are
-accepted by the dispatcher but omitted from help and Tab completion.
+- **Debug.** Открой [проект Ozone](ozone/am335x_uart_cli.jdebug) и выбери
+  **Download & Reset**. При необходимости подставь серийный номер J-Link
+  в `Project.SetHostIF`. Открой **RTT Terminal** для лога и продолжи выполнение.
+  Команды вводятся в терминале UART0.
+- **Release / RelWithDebInfo.** [Подготовь карту и скопируй MLO и APP.BIN из одной сборки](../../tools/START_HERE.md).
+  Для отладки уже работающего приложения с карты укажи ELF из
+  `cmake_build_relwithdebinfo/uart_cli/` в отдельном проекте Ozone.
+  За основу можно взять
+  [профиль I²C для microSD](../i2c_eeprom/ozone/am335x_i2c_eeprom_sd_attach.jdebug),
+  заменить путь в `File.Open` и выбрать **Attach & Halt Program**.
+  При таком подключении DDR уже подготовлена загрузчиком.
 
-## Interactive CLI
+После запуска появится `AM335x UART CLI` и приглашение `uart>`.
+Если подключил терминал позже, нажми Enter, чтобы увидеть приглашение.
 
-The interactive interface intentionally contains only five commands:
+## Ручная проверка
 
-- `help`
-- `test polling`
-- `test interrupt`
-- `test dma`
-- `test all`
+| Команда | Что отправить по приглашению | Режим |
+|---|---|---|
+| `help` | — | Список команд |
+| `test polling` | `POLL1234` | TX/RX опросом |
+| `test interrupt` | `IRQ12345` | TX опросом, RX по прерыванию |
+| `test dma` | `DMA12345` | EDMA, TX — канал 26, RX — 27 |
+| `test all` | Все три строки по очереди | Три режима в одном запуске |
 
-Each test asks for an eight-character token, echoes it and prints `PASS` or
-`FAIL`. UART0 always returns to polling mode before control returns to the CLI.
+Команду заверши клавишей Enter. После приглашения `Send …` отправь
+ровно восемь ASCII-символов без Enter. Прошивка возвращает их эхом, сверяет
+с эталоном и выводит `PASS` или `FAIL`. Перед возвращением в CLI UART0
+переключается обратно на опрос.
 
-The line editor has an eight-entry history and uses no dynamic allocation.
-Up/Down browse history; Left/Right, Home, End, Backspace and Delete edit the
-line. Ctrl+C cancels it, Ctrl+L clears the terminal, and Tab completes a
-command.
+В редакторе строки доступны история из восьми записей (↑/↓), перемещение
+курсора, Home/End, Backspace/Delete, дополнение по Tab, отмена по Ctrl+C
+и очистка экрана по Ctrl+L.
 
-Run `run_tio.sh` to map Enter to one LF byte and Delete to Backspace. If tio is
-connected after the initial prompt was printed, restart the target or press
-Enter to obtain a fresh prompt.
+## Автоматическая проверка
 
-## Fast UART acceptance test
+Запусти актуальную прошивку и закрой последовательный терминал,
+чтобы освободить порт. Выполни команды ниже из каталога `examples/uart_cli`.
 
-Install the only host dependency, flash the current example, disconnect tio,
-and run:
-
-```bash
+```sh
 python3 -m pip install -r tools/requirements.txt
 python3 tools/uart_autotest.py --port /dev/ttyUSB0 --log uart_quick.log
 ```
 
-The port option can be omitted when exactly one CP210x adapter with VID:PID
-`10c4:ea60` is connected.
+В Windows используй `py -3` вместо `python3` и укажи свой порт, например
+`--port COM5`. При одном CP210x с VID:PID `10c4:ea60` порт можно опустить.
 
-The fast test is deliberately fixed and suitable for a future board-wide
-acceptance suite. It runs the same 60 cases in polling, ISR and DMA modes at
-14400, 115200 and 921600 baud: 540 hardware cases in total. The 60 cases per
-mode and rate are:
+Короткий прогон выполняет 540 проверок. По 60 приходится на каждую комбинацию
+polling/ISR/DMA и скоростей 14400, 115200, 921600 бод. В набор входят
+эхо кадров 256 и 6144 байта, десять повторных кадров по 6144 байта,
+23 длины для TX и 23 для RX с разными остатками от деления на 8,
+проверка восстановления после тайм-аута и кадр со смещением буфера `+1`
+с проверкой защитных областей. На стенде прогон занимал около 12–13 минут.
+Скрипт останавливается при первой аппаратной ошибке и после каждой
+скорости возвращает UART к 115200 бод.
 
-- one 256-byte loopback;
-- one 6144-byte loopback;
-- ten 6144-byte stress loopbacks;
-- 23 exact-length TX cases covering every `size % 8` value;
-- 23 exact-length RX cases covering every `size % 8` value.
-- one forced-timeout case followed by a real CRC loopback recovery check;
-- one 6144-byte payload at cache-line offset `+1`, with guard regions checked
-  before and after the frame.
+Команда `python3 tools/uart_autotest.py --self-test` проверяет сборку
+кадров, CRC и параметры на компьютере.
 
-For DMA RX sizes with a 1–7 byte remainder, the aligned prefix is transferred
-at the TI-recommended eight-byte FIFO threshold. The exact-length remainder is
-then received by polling with a bounded software timeout. This is the validated
-high-baud strategy; it avoids changing RX ownership to an ISR in the middle of
-one continuous frame.
+### Расширенные проверки
 
-The intended runtime is about 12–13 minutes on the tested setup and remains
-below 15 minutes with normal host scheduling.
-Actual time depends on the USB-UART adapter, host scheduling and configured
-timeouts. The runner stops on the first real hardware failure, records the
-failing transport/rate/section, and restores 115200 baud after every rate.
+В примерах ниже подставь свой порт.
 
-Verify framing, CRC and argument tables without hardware:
-
-```bash
-python3 tools/uart_autotest.py --self-test
-```
-
-## Extended testing
-
-Use `uart_extended_autotest.py` when investigating a driver change, a corner
-case or a particular adapter. Its internal automation protocol is intentionally
-not shown in CLI help and is not intended for manual terminal use.
-
-Run the 60-case suite for all transports at the current 115200 baud:
-
-```bash
+```sh
 python3 tools/uart_extended_autotest.py --mode suite \
-    --transports polling,isr,dma --port /dev/ttyUSB0 \
-    --log uart_all_modes_115200.log
-```
+    --transports polling,isr,dma --port /dev/ttyUSB0 --log uart_all_modes_115200.log
 
-Run one transport and one focused operation:
-
-```bash
 python3 tools/uart_extended_autotest.py --mode loopback \
     --transports dma --profile stress --port /dev/ttyUSB0
 
@@ -141,43 +115,30 @@ python3 tools/uart_extended_autotest.py --mode tx-tail \
 
 python3 tools/uart_extended_autotest.py --mode rx-tail \
     --transports isr --port /dev/ttyUSB0
-```
 
-Run selected rates for all transports:
-
-```bash
 python3 tools/uart_extended_autotest.py --mode baud-matrix \
-    --transports polling,isr,dma --bauds 14400,115200,921600 \
-    --port /dev/ttyUSB0 --log uart_selected_bauds.log
+    --transports polling,isr,dma --bauds 14400,115200,921600 --port /dev/ttyUSB0
 ```
 
-Run the slow legacy range only when it is specifically relevant:
+При необходимости для `--bauds` можно задать `300,600,1200,2400,4800,9600`.
+Без `--bauds` матрица проверяет все скорости из драйвера, от 300 до
+3686400 бод. Статус `UNSUPPORTED` означает, что адаптер не принял скорость.
+Историческое имя `KBPS_480_8` в API соответствует номинальным 460800 бод.
+`uart_dma_autotest.py` сохранён для совместимости со старыми командами.
 
-```bash
-python3 tools/uart_extended_autotest.py --mode baud-matrix \
-    --transports dma --bauds 300,600,1200,2400,4800,9600 \
-    --port /dev/ttyUSB0 --log uart_low_bauds.log
-```
+## Устройство примера
 
-With no `--bauds` selection, baud-matrix covers every library enum value:
-300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600,
-115200, 230400, 460800, 921600, 1843200 and 3686400. The two highest rates
-may be reported as `UNSUPPORTED` by CP210x adapters; that is kept separate from
-a test `FAIL`. Index 13 is nominally 460800; the historical enum name
-`KBPS_480_8` remains for source compatibility.
+`src/main.cpp` запускает плату и регистрирует команды. В `src/shell/`
+находятся интерфейс консоли, редактор строки и диспетчер. Ручные проверки
+и протокол для Python-скриптов находятся в `src/tests/`. Служебные команды
+обрабатываются диспетчером и скрыты из `help` и дополнения по Tab.
 
-The old `uart_dma_autotest.py` filename remains as a compatibility entry point
-for saved commands, but new test commands should use one of the two runners
-above.
+Каналами управляет один `uart0_t`. Смена режима освобождает ресурсы
+прежнего режима. При сбое инициализации DMA объект возвращается к опросу.
+[Реализация DMA](../../src/hal/EDMA/periph/UartBackend.hpp) использует
+порог FIFO в восемь байт, а остаток RX из 1–7 байт принимает опросом
+с ограниченным ожиданием.
 
-## Binary protocol
-
-All three modes use identical deterministic data and CRC-16/CCITT-FALSE
-validation. A loopback frame contains a 16-byte little-endian header, an
-xorshift32 payload, zero padding to an eight-byte boundary, and a little-endian
-CRC16 in the final two bytes. The maximum payload is 6144 bytes. Identical
-framing makes failures comparable across polling, ISR and DMA rather than
-testing three different data formats.
-
-The generated image is `examples/uart_cli/am335x_uart_cli.elf` under the
-selected CMake build directory.
+У всех трёх режимов один формат кадра. После заголовка в 16 байт
+(little-endian) идут данные xorshift32 до 6144 байт, нулевое дополнение до
+границы 8 байт и CRC-16/CCITT-FALSE в последних двух байтах (little-endian).

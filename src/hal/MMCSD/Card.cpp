@@ -180,8 +180,8 @@ namespace HAL::MMCSD
     /**
      * @brief   Work out the number of 512-byte blocks of the card from its CSD
      *
-     * @note    For a 136-bit response the controller drops the 8 trailing CRC/end bits, so the CSD
-     *          bit b of the specification sits at bit (b - 8) of the response registers.
+     * @note    RSP76..RSP10 hold response bits [127:0] for R2. CSD fields keep their bit
+     *          positions from the SD specification.
      *          CSD version 1.0 encodes the capacity as (C_SIZE + 1) * 2^(C_SIZE_MULT + 2) blocks of
      *          2^READ_BL_LEN bytes; version 2.0 encodes it directly as (C_SIZE + 1) * 512 KByte.
      **/
@@ -453,9 +453,8 @@ namespace HAL::MMCSD
      *
      * @param   out     Buffer of 6 bytes, filled with the NUL terminated name
      *
-     * @note    The product name is CID[103:64]. For a 136-bit response the controller drops the 8
-     *          trailing CRC/end bits, so those are response bits [95:56], that is the whole of
-     *          m_cid[2] plus the top byte of m_cid[1].
+     * @note    The name is CID[103:64]: the low byte of RSP76 followed by the four bytes of RSP54.
+     *          In this display string, bytes outside printable ASCII are replaced with '?'.
      **/
     void Card::product_name(char out[6]) const noexcept
     {

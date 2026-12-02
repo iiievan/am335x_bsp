@@ -2,7 +2,9 @@
 *.venv
 /.idea
 /cmake-*
+/cmake_build_*/
 tests/cmake-*
+/cmake_build_*/
 /Debug
 /Release
 /build

@@ -22,6 +22,52 @@ namespace
     alignas(4) BYTE g_sector[512];
     char g_payload[192];
     char g_readback[192];
+    char g_log_path[320];
+
+    // Keep the log readable in ASCII terminals; FatFs still receives the original UTF-8 path.
+    const char* path_for_log(const char* path) noexcept
+    {
+        constexpr char hex[] = "0123456789ABCDEF";
+        char* out = g_log_path;
+        char* const limit = g_log_path + sizeof(g_log_path) - sizeof("...");
+
+        for (; *path != '\0'; ++path)
+        {
+            const auto byte = static_cast<unsigned char>(*path);
+            const bool plain = byte >= 0x20u && byte <= 0x7Eu && byte != '\\';
+            if (limit - out < (plain ? 1 : 4))
+            {
+                std::memcpy(out, "...", sizeof("..."));
+                return g_log_path;
+            }
+
+            if (plain)
+                *out++ = *path;
+            else
+            {
+                *out++ = '\\';
+                *out++ = 'x';
+                *out++ = hex[byte >> 4];
+                *out++ = hex[byte & 0x0Fu];
+            }
+        }
+        *out = '\0';
+        return g_log_path;
+    }
+
+    // The C89 formatter in newlib-nano does not support %llu.
+    const char* decimal_u64(char (&buffer)[21], uint64_t value) noexcept
+    {
+        char* digit = buffer + sizeof(buffer) - 1u;
+        *digit = '\0';
+        do
+        {
+            *--digit = static_cast<char>('0' + value % 10u);
+            value /= 10u;
+        }
+        while (value != 0u);
+        return digit;
+    }
 
     const char* fs_type_name(const BYTE type) noexcept
     {
@@ -141,10 +187,13 @@ namespace
                 break;
 
             if ((g_info.fattrib & AM_DIR) != 0u)
-                LOG_I(TAG, "  <DIR> %s", g_info.fname);
+                LOG_I(TAG, "  <DIR> %s", path_for_log(g_info.fname));
             else
-                LOG_I(TAG, "  %llu bytes  %s",
-                      static_cast<unsigned long long>(g_info.fsize), g_info.fname);
+            {
+                char size[21];
+                LOG_I(TAG, "  %s bytes  %s", decimal_u64(size, g_info.fsize),
+                      path_for_log(g_info.fname));
+            }
             ++entries;
         }
 
@@ -163,7 +212,7 @@ namespace
         const FRESULT fr = f_close(&g_file);
         if (fr == FR_OK)
             return true;
-        LOG_E(TAG, "%s f_close: %s", path, fr_name(fr));
+        LOG_E(TAG, "%s f_close: %s", path_for_log(path), fr_name(fr));
         return false;
     }
 
@@ -205,14 +254,14 @@ namespace
         const bool closed = close_file(path);
         if (fr != FR_OK || written != expected || !closed)
         {
-            LOG_E(TAG, "%s write: %s, %u/%u bytes", path, fr_name(fr), written, expected);
+            LOG_E(TAG, "%s write: %s, %u/%u bytes", path_for_log(path), fr_name(fr), written, expected);
             return false;
         }
 
         fr = f_open(&g_file, path, FA_READ);
         if (fr != FR_OK)
         {
-            LOG_E(TAG, "%s reopen: %s", path, fr_name(fr));
+            LOG_E(TAG, "%s reopen: %s", path_for_log(path), fr_name(fr));
             return false;
         }
 
@@ -223,7 +272,7 @@ namespace
         if (fr != FR_OK || got != expected || !size_ok || !read_closed)
         {
             LOG_E(TAG, "%s read: %s, %u/%u bytes, size_ok=%u",
-                  path, fr_name(fr), got, expected, size_ok ? 1u : 0u);
+                  path_for_log(path), fr_name(fr), got, expected, size_ok ? 1u : 0u);
             return false;
         }
 
@@ -231,13 +280,13 @@ namespace
         {
             if (g_readback[i] != g_payload[i])
             {
-                LOG_E(TAG, "%s mismatch at byte %u: expected=%02x, actual=%02x", path, i,
+                LOG_E(TAG, "%s mismatch at byte %u: expected=%02x, actual=%02x", path_for_log(path), i,
                       static_cast<unsigned int>(static_cast<unsigned char>(g_payload[i])),
                       static_cast<unsigned int>(static_cast<unsigned char>(g_readback[i])));
                 return false;
             }
         }
-        LOG_I(TAG, "%s: verified %u bytes; file left on card", path, expected);
+        LOG_I(TAG, "%s: verified %u bytes; file left on card", path_for_log(path), expected);
         return true;
     }
 
@@ -279,8 +328,10 @@ namespace
         {
             const uint64_t total_kib = static_cast<uint64_t>(fsp->n_fatent - 2u) * fsp->csize / 2u;
             const uint64_t free_kib = static_cast<uint64_t>(free_clusters) * fsp->csize / 2u;
-            LOG_I(TAG, "%s data area: %llu KiB total, %llu KiB free", drive,
-                  static_cast<unsigned long long>(total_kib), static_cast<unsigned long long>(free_kib));
+            char total[21];
+            char free[21];
+            LOG_I(TAG, "%s data area: %s KiB total, %s KiB free", drive,
+                  decimal_u64(total, total_kib), decimal_u64(free, free_kib));
             ok = list_root(root);
             if (ok)
                 ok = write_then_read_back(volume);

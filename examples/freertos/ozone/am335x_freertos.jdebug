@@ -67,7 +67,7 @@ void OnProjectLoad (void)
   Project.AddSvdFile("Cortex-A8.svd");
   Project.AddSvdFile ("../../../tools/AM335x.svd");
 
-  File.Open("../../../cmake-build-debug/examples/freertos/am335x_freertos.elf");
+  File.Open("../../../cmake_build_debug/freertos/am335x_freertos.elf");
   SetRtt(0);
 
   Debug.SetResetMode(RM_RESET_HALT);
@@ -182,7 +182,7 @@ void TargetDownload (void)
    }
 
    // Загружаем ELF (он сам разложит секции по нужным адресам, включая 0x80000000)
-   Exec.Download("../../../cmake-build-debug/examples/freertos/am335x_freertos.elf");
+   Exec.Download("../../../cmake_build_debug/freertos/am335x_freertos.elf");
 }
 
 /*********************************************************************

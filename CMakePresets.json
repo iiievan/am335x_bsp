@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 5,
   "cmakeMinimumRequired": {
     "major": 3,
     "minor": 24,
@@ -10,7 +10,7 @@
       "name": "debug",
       "displayName": "AM335x Debug",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/cmake-build-debug",
+      "binaryDir": "${sourceDir}/cmake_build_debug",
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -18,21 +18,10 @@
       }
     },
     {
-      "name": "relwithdebinfo",
-      "displayName": "AM335x RelWithDebInfo",
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/cmake-build-relwithdebinfo",
-      "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "AM335X_BSP_BUILD_EXAMPLES": "ON"
-      }
-    },
-    {
       "name": "release",
       "displayName": "AM335x Release",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/cmake-build-release",
+      "binaryDir": "${sourceDir}/cmake_build_release",
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
@@ -40,81 +29,15 @@
       }
     },
     {
-      "name": "i2c-eeprom-sd-release",
-      "displayName": "AM335x I2C EEPROM SD Release",
-      "inherits": "release",
-      "binaryDir": "${sourceDir}/cmake-build-i2c-sd-release",
-      "cacheVariables": {
-        "AM335X_BOOT_FROM_SD": "ON",
-        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
-      }
-    },
-    {
-      "name": "hdmi-bars-sd-release",
-      "displayName": "AM335x HDMI Bars SD Release (RTT)",
-      "inherits": "release",
-      "binaryDir": "${sourceDir}/cmake-build-hdmi-sd-release",
-      "cacheVariables": {
-        "AM335X_BOOT_FROM_SD": "ON",
-        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON",
-        "AM335X_HDMI_LOG": "RTT"
-      }
-    },
-    {
-      "name": "hdmi-bars-sd-uart-release",
-      "displayName": "AM335x HDMI Bars SD Release (UART0)",
-      "inherits": "release",
-      "binaryDir": "${sourceDir}/cmake-build-hdmi-sd-uart-release",
-      "cacheVariables": {
-        "AM335X_BOOT_FROM_SD": "ON",
-        "AM335X_HDMI_LOG": "UART0",
-        "AM335X_BSP_ENABLE_RTT_BACKEND": "OFF",
-        "AM335X_FREERTOS_LOG_RTT": "OFF"
-      }
-    }
-  ],
-  "buildPresets": [
-    {
-      "name": "debug",
-      "configurePreset": "debug"
-    },
-    {
       "name": "relwithdebinfo",
-      "configurePreset": "relwithdebinfo"
-    },
-    {
-      "name": "release",
-      "configurePreset": "release"
-    },
-    {
-      "name": "i2c-eeprom",
-      "displayName": "I2C EEPROM (Ozone RTT)",
-      "configurePreset": "relwithdebinfo",
-      "targets": ["am335x_i2c_eeprom"]
-    },
-    {
-      "name": "i2c-eeprom-sd",
-      "displayName": "I2C EEPROM SD: MLO + APP.BIN",
-      "configurePreset": "i2c-eeprom-sd-release",
-      "targets": ["am335x_i2c_eeprom_sd"]
-    },
-    {
-      "name": "hdmi-bars",
-      "displayName": "HDMI Bars (Ozone RTT)",
-      "configurePreset": "relwithdebinfo",
-      "targets": ["am335x_hdmi_bars"]
-    },
-    {
-      "name": "hdmi-bars-sd",
-      "displayName": "HDMI Bars SD: MLO + APP.BIN (RTT)",
-      "configurePreset": "hdmi-bars-sd-release",
-      "targets": ["am335x_hdmi_bars_sd"]
-    },
-    {
-      "name": "hdmi-bars-sd-uart",
-      "displayName": "HDMI Bars SD: MLO + APP.BIN (UART0)",
-      "configurePreset": "hdmi-bars-sd-uart-release",
-      "targets": ["am335x_hdmi_bars_sd"]
+      "displayName": "AM335x RelWithDebInfo",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/cmake_build_relwithdebinfo",
+      "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "AM335X_BSP_BUILD_EXAMPLES": "ON"
+      }
     }
   ]
 }

@@ -111,25 +111,4 @@ add_am335x_firmware(${FREERTOS_EXAMPLE_TARGET}
         AM335X_FREERTOS=1
         AM335X_FREERTOS_LOG_RTT=$<BOOL:${AM335X_FREERTOS_LOG_RTT}>
         AM335X_FREERTOS_LOG_UART=$<BOOL:${AM335X_FREERTOS_LOG_UART}>
-
-        GENERATE_HEX
-        GENERATE_BIN
-)
-
-if(AM335X_BOOT_FROM_SD)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(BOOT_PACKER "${PROJECT_SOURCE_DIR}/tools/boot_image/pack.py")
-    set(BOOT_APP_FILE "${CMAKE_CURRENT_BINARY_DIR}/APP.BIN")
-    add_custom_command(OUTPUT "${BOOT_APP_FILE}"
-            COMMAND "${Python3_EXECUTABLE}" "${BOOT_PACKER}"
-                    "$<TARGET_FILE:${FREERTOS_EXAMPLE_TARGET}>" "${BOOT_APP_FILE}" "${CMAKE_OBJCOPY}"
-            DEPENDS ${FREERTOS_EXAMPLE_TARGET} "${BOOT_PACKER}"
-            COMMENT "Packing FreeRTOS APP.BIN for microSD"
-            VERBATIM)
-    add_custom_target(am335x_freertos_sd_image ALL DEPENDS "${BOOT_APP_FILE}")
-endif()
-
-set_target_properties(${FREERTOS_EXAMPLE_TARGET}
-        PROPERTIES
-        SUFFIX ".elf"
 )

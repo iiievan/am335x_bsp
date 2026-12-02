@@ -1,14 +1,55 @@
-# Глиномес. Исправление чтения таблицы разделов в MLO
+# Сборка BSP и примеров
 
-Наблюдение на BeagleBone Black: загрузчик прочитал сектор 0 и остановился до чтения следующего сектора. В предыдущей сборке GCC превратил побайтовый код FatFs для чтения поля LBA в 32-битную инструкцию `LDR`. Поле первого раздела начинается со смещения 454 в MBR. Буфер сектора выровнен, а само поле находится на смещении 2 относительно границы слова. Это опасный доступ для загрузчика с выключенной MMU.
+Нужны CMake 3.24+, Ninja и Arm GNU Toolchain (`arm-none-eabi-gcc/g++`).
+Для сборки образов microSD также нужен Python 3.8+. Инструменты должны
+быть доступны CMake Tools в VS Code.
 
-В этой сборке компиляция `ff.c` для MLO использует `-mno-unaligned-access`. Проверка дизассемблированного кода показала четыре `LDRB` на месте одного `LDR`. Логи чтения и режим MMC0 совпадают с диагностической сборкой Trace.
+## VS Code
 
-## Проверка на плате
+1. В **Configure** выбери **AM335x Debug**, **AM335x Release** или
+   **AM335x RelWithDebInfo**.
+2. В **Build** выбери цель нужного примера, например `am335x_hdmi_bars`.
+   В палитре это **CMake: Set Build Target**. Строка Build Preset может
+   показывать **[Default]**. Оставь её как есть и нажми **Build**.
 
-1. Замени в корне уже подготовленной microSD **`MLO`** файлом `sd-card/MLO` из архива. Используй ранее записанный `APP.BIN`. Образ приложения побайтно совпадает с предыдущей сборкой.
-2. Безопасно извлеки карту, вставь её в обесточенную BeagleBone и подай питание с зажатой S2 (BOOT). Используй тот же PuTTY на UART0.
-3. После `read OK: LBA 0` ожидается `read begin: LBA 2048` для карты, подготовленной скриптом с отступом 1 МиБ. После успешного монтирования появится `FAT mounted; opening 0:/APP.BIN`.
-4. Если загрузка прервётся, сохрани строки PuTTY начиная с `Mounting microSD on MMC0`. Запуск этого образа на физической плате ещё предстоит подтвердить.
+| Конфигурация | Что получаем в папке примера |
+|---|---|
+| Debug | `cmake_build_debug/<пример>/am335x_<пример>.elf` с символами, `-O0` для приложения и BSP |
+| Release | `cmake_build_release/<пример>/MLO` и `APP.BIN`, `-Os` для приложения и BSP |
+| RelWithDebInfo | `cmake_build_relwithdebinfo/<пример>/MLO`, `APP.BIN` и `am335x_<пример>.elf` с символами. Оптимизация совпадает с Release |
 
-Для сборки у себя скопируй содержимое `source-overlay/` в корень BSP. Этот набор включает файловые изменения из сборки Trace для проекта `am335x_bsp(3).7z` с обновлением VS Code. Выбери прежний пресет **AM335x SD Boot Release** и цель **am335x_sd_boot**.
+Папка `<пример>` соответствует имени каталога в `examples/`. В целях
+`all` и `am335x_<пример>` используется одна схема упаковки. Промежуточный
+Release ELF нужен линковщику и упаковщику и находится в `CMakeFiles`.
+
+Для приложения загрузчик пакуется автоматически. Отдельная цель
+`am335x_boot` даёт ELF загрузчика в Debug, `MLO` в Release и оба файла
+в RelWithDebInfo. Цель `am335x_ddr_lab` даёт только ELF для Ozone в
+Debug и RelWithDebInfo при включённом RTT.
+
+## HDMI Bars из командной строки
+
+```text
+cmake --preset release
+cmake --build cmake_build_release --target am335x_hdmi_bars
+```
+
+- **JTAG.** Собери Debug и открой
+  `examples/hdmi_bars/ozone/am335x_hdmi_bars.jdebug`. Выбери
+  **Download & Reset**, открой RTT и запусти программу. Скрипт J-Link
+  подготовит DDR и Ozone загрузит ELF.
+- **microSD.** Собери Release. Из `cmake_build_release/hdmi_bars/` скопируй
+  `MLO`, затем `APP.BIN` в корень подготовленного FAT32-раздела.
+  AM335x запускает MLO в SRAM, а MLO загружает приложение в DDR
+  по адресу `0x80000000`.
+- **microSD с Ozone.** Собери RelWithDebInfo и возьми **оба** файла для карты
+  из `cmake_build_relwithdebinfo/hdmi_bars/`. После загрузки платы открой
+  `examples/hdmi_bars/ozone/am335x_hdmi_bars_sd_attach.jdebug` и выбери
+  **Attach & Halt Program**. Ozone использует ELF с символами из той же
+  сборки и не загружает его в DDR заново.
+
+При обновлении проекта замени также `CMakeUserPresets.json`. В нём
+раньше были отдельные пресеты SD и DDR Lab. Новые конфигурации используют
+свои каталоги `cmake_build_*`.
+
+Подготовка пустой карты описана в [tools/START_HERE.md](tools/START_HERE.md).

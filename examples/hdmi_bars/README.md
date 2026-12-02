@@ -27,45 +27,46 @@ P8.27–P8.46. Этот диапазон свободен в проверенн�
 
 ## Сборка и запуск
 
-| Как запускаем | Configure preset в VS Code | Build preset в VS Code |
+В VS Code выбери конфигурацию и одну цель для всех способов запуска
+`am335x_hdmi_bars`. Build Preset оставь **[Default]**.
+[Общая инструкция по сборке](../../START_HERE.md).
+
+| Запуск | Конфигурация | Каталог |
 |---|---|---|
-| Ozone + J-Link, RTT | AM335x RelWithDebInfo | HDMI Bars (Ozone RTT) |
-| microSD, RTT | AM335x HDMI Bars SD Release (RTT) | HDMI Bars SD: MLO + APP.BIN (RTT) |
-| microSD, UART0 | AM335x HDMI Bars SD Release (UART0) | HDMI Bars SD: MLO + APP.BIN (UART0) |
+| Ozone + J-Link | AM335x Debug | `cmake_build_debug/hdmi_bars/` |
+| microSD | AM335x Release | `cmake_build_release/hdmi_bars/` |
+| microSD с отладкой | AM335x RelWithDebInfo | `cmake_build_relwithdebinfo/hdmi_bars/` |
 
-Настройка CMake `AM335X_HDMI_LOG` принимает `RTT`, `UART0` и `BOTH`.
-Для `RTT` и `BOTH` нужен `AM335X_BSP_ENABLE_RTT_BACKEND=ON`. Для UART0
-доступен отдельный пресет с отключённым RTT. Чтобы дополнительно печатать
-успешно разобранные блоки EDID в hex, включи `AM335X_HDMI_EDID_HEX`.
-По умолчанию текстовый отчёт идёт первым, а hex выводится для неизвестных
-расширений и повреждённых блоков. RTT пишет без ожидания читателя.
-Для длинного EDID открой RTT до запуска приложения или используй UART0.
+`AM335X_HDMI_LOG` принимает `RTT`, `UART0` и `BOTH`.
+По умолчанию при включённом RTT используется `RTT`.
+Чтобы переключиться на UART0, задай `AM335X_HDMI_LOG=UART0` в кэше CMake
+нужной конфигурации. Из командной строки это можно сделать командой
+`cmake --preset release -DAM335X_HDMI_LOG=UART0`.
+Для `RTT` и `BOTH` нужен `AM335X_BSP_ENABLE_RTT_BACKEND=ON`.
+Параметр `AM335X_HDMI_EDID_HEX` включает hex-дамп успешно разобранных
+блоков. RTT пишет без ожидания читателя. Для длинного EDID открой RTT
+до запуска приложения или используй UART0.
 
-### Ozone и RTT
+### Запуск через JTAG
 
-Открой `examples/hdmi_bars/ozone/am335x_hdmi_bars.jdebug`.
-Выбери **Download & Reset**, открой RTT и нажми **Run**. Проект вызывает
-`tools/AM335x_DDR_Init.jlinkscript` для настройки DDR и читает канал RTT 0
-из OCMC. Если используется другой J-Link, поправь серийный номер в
-`Project.SetHostIF`.
+Собери Debug и открой [проект Ozone](ozone/am335x_hdmi_bars.jdebug).
+Выбери **Download & Reset**, открой **RTT Terminal** и продолжи выполнение. Проект вызывает
+`tools/AM335x_DDR_Init.jlinkscript` и читает канал RTT 0 из OCMC.
+Для другого J-Link поправь номер в `Project.SetHostIF`.
 
-### microSD и UART0
+### Запуск с microSD
 
-В корень подготовленного FAT32-раздела положи `MLO` из
-`cmake-build-hdmi-sd-uart-release/examples/bootloader/` и `APP.BIN` из
-`cmake-build-hdmi-sd-uart-release/examples/hdmi_bars/`. Если на карте уже
-есть рабочий MLO этого BSP, достаточно заменить `APP.BIN`.
+[Подготовь карту и скопируй MLO и APP.BIN из одной сборки](../../tools/START_HERE.md).
+Для подключения к уже запущенной прошивке с символами собери RelWithDebInfo
+и загрузи с карты пару файлов из этой сборки. Открой
+[проект Ozone для подключения](ozone/am335x_hdmi_bars_sd_attach.jdebug),
+выбери **Attach & Halt Program** и продолжи выполнение. Проект использует
+ELF той же сборки и сохраняет состояние DDR.
 
-Подключи USB–TTL с логическими уровнями **3,3 В** к колодке **J1** BBB.
-Для чтения лога достаточно общего GND (J1.1) и RX адаптера к TX платы (J1.5).
-Подключи терминал к COM-порту адаптера (например, COM5) с настройками
-**115200, 8N1, flow control None**. Открой терминал перед включением BBB.
-Питание платы остаётся отдельным.
-
-Для microSD с RTT возьми файлы из соответствующих папок
-`cmake-build-hdmi-sd-release/`. Для чтения приложения используй
-`examples/hdmi_bars/ozone/am335x_hdmi_bars_sd_attach.jdebug` и
-**Attach & Halt Program → Run**.
+Для UART0 подключи USB–TTL с уровнями **3,3 В** к J1 BBB.
+Для чтения лога достаточно GND (J1.1) и RX адаптера к TX платы (J1.5).
+Настройки терминала **115200, 8N1, flow control None**. Открой терминал
+до запуска платы. Питание BBB остаётся отдельным.
 
 ## Что и зачем инициализируется
 

@@ -121,6 +121,11 @@ extern "C" DSTATUS disk_initialize(BYTE pdrv)
     g_status = 0u;
 
 #if !defined(AM335X_SD_BOOT_DISK_IO)
+    const uint32_t* const cid = g_card.raw_cid();
+    LOG_I(TAG, "CID registers (RSP76..RSP10): %08lX %08lX %08lX %08lX",
+          static_cast<unsigned long>(cid[3]), static_cast<unsigned long>(cid[2]),
+          static_cast<unsigned long>(cid[1]), static_cast<unsigned long>(cid[0]));
+
     if (g_mmc0.is_card_write_protected())
     {
         LOG_W(TAG, "the slot reports the card as write protected");

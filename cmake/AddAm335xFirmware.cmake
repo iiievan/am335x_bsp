@@ -3,7 +3,7 @@ include_guard(GLOBAL)
 include(CMakeParseArguments)
 
 function(add_am335x_firmware TARGET)
-    set(options GENERATE_HEX GENERATE_BIN)
+    set(options BOOTLOADER ELF_ONLY)
 
     set(oneValueArgs LINKER_SCRIPT)
 
@@ -35,6 +35,16 @@ function(add_am335x_firmware TARGET)
     endif()
 
     add_executable(${TARGET} ${FW_SOURCES})
+    get_filename_component(example "${CMAKE_CURRENT_SOURCE_DIR}" NAME)
+    set(output_dir "${PROJECT_BINARY_DIR}/${example}")
+    set(elf_dir "${output_dir}")
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        # The ELF is an input to objcopy. Keep it with other build internals.
+        set(elf_dir "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/firmware")
+    endif()
+    set_target_properties(${TARGET} PROPERTIES
+            SUFFIX ".elf"
+            RUNTIME_OUTPUT_DIRECTORY "${elf_dir}")
 
     target_link_libraries(${TARGET} PRIVATE ${FW_LIBRARIES})
 
@@ -63,14 +73,11 @@ function(add_am335x_firmware TARGET)
             $<$<CONFIG:RelWithDebInfo>:-Os;-g3>
     )
 
-    set(MAP_FILE "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.map")
-
     target_link_options(${TARGET} PRIVATE
             -nostartfiles
             "-T${FW_LINKER_SCRIPT}"
             -Wl,-gc-sections
             -Wl,--print-memory-usage
-            "-Wl,-Map,${MAP_FILE}"
             -Wl,--no-warn-rwx-segments
             -Wl,-e,Entry
             -Wl,-u,Entry
@@ -84,32 +91,33 @@ function(add_am335x_firmware TARGET)
     set_property(TARGET ${TARGET} APPEND
                  PROPERTY LINK_DEPENDS "${FW_LINKER_SCRIPT}")
 
-    if(FW_GENERATE_HEX)
-        set(HEX_FILE "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.hex")
-
-        add_custom_command(TARGET ${TARGET}
-                           POST_BUILD
-                           COMMAND
-                           ${CMAKE_OBJCOPY}
-                           -O ihex
-                           $<TARGET_FILE:${TARGET}>
-                           "${HEX_FILE}"
-                           COMMENT "Generating ${TARGET}.hex"
-                           VERBATIM)
-    endif()
-
-    if(FW_GENERATE_BIN)
-        set(BIN_FILE "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}.bin")
-
-        add_custom_command(TARGET ${TARGET}
-                           POST_BUILD
-                           COMMAND
-                           ${CMAKE_OBJCOPY}
-                           -O binary
-                           $<TARGET_FILE:${TARGET}>
-                           "${BIN_FILE}"
-                           COMMENT "Generating ${TARGET}.bin"
-                           VERBATIM)
+    if(AM335X_SD_IMAGES AND NOT FW_ELF_ONLY)
+        set(packer "${PROJECT_SOURCE_DIR}/tools/boot_image/pack.py")
+        set(mlo "${output_dir}/MLO")
+        set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS "${packer}")
+        if(FW_BOOTLOADER)
+            add_custom_command(TARGET ${TARGET} POST_BUILD
+                    BYPRODUCTS "${mlo}"
+                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${output_dir}"
+                    COMMAND "${Python3_EXECUTABLE}" "${packer}" --mlo
+                            "$<TARGET_FILE:${TARGET}>" "${mlo}" "${CMAKE_OBJCOPY}"
+                    COMMENT "Packing bootloader MLO"
+                    VERBATIM)
+        else()
+            set(boot_mlo "${PROJECT_BINARY_DIR}/bootloader/MLO")
+            set(app "${output_dir}/APP.BIN")
+            add_dependencies(${TARGET} am335x_boot)
+            # Rebuild the pair when MLO changes, even when the app sources are unchanged.
+            set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS "${boot_mlo}")
+            add_custom_command(TARGET ${TARGET} POST_BUILD
+                    BYPRODUCTS "${mlo}" "${app}"
+                    COMMAND "${CMAKE_COMMAND}" -E make_directory "${output_dir}"
+                    COMMAND "${Python3_EXECUTABLE}" "${packer}"
+                            "$<TARGET_FILE:${TARGET}>" "${app}" "${CMAKE_OBJCOPY}"
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${boot_mlo}" "${mlo}"
+                    COMMENT "Packing ${example} microSD images"
+                    VERBATIM)
+        endif()
     endif()
 
     if(CMAKE_SIZE)

@@ -34,24 +34,8 @@ add_am335x_firmware(${HDMI_BARS_TARGET}
             AM335X_BAREMETAL_LOG_RTT=${hdmi_log_rtt}
             AM335X_BAREMETAL_LOG_UART=${hdmi_log_uart}
             AM335X_HDMI_EDID_HEX=$<BOOL:${AM335X_HDMI_EDID_HEX}>
-        GENERATE_BIN
 )
-set_target_properties(${HDMI_BARS_TARGET} PROPERTIES SUFFIX ".elf")
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
     # Board startup runs before the MMU is enabled.
     target_compile_options(${HDMI_BARS_TARGET} PRIVATE -mno-unaligned-access)
-endif()
-
-if(AM335X_BOOT_FROM_SD)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    set(HDMI_BOOT_PACKER "${PROJECT_SOURCE_DIR}/tools/boot_image/pack.py")
-    set(HDMI_APP_FILE "${CMAKE_CURRENT_BINARY_DIR}/APP.BIN")
-    add_custom_command(OUTPUT "${HDMI_APP_FILE}"
-            COMMAND "${Python3_EXECUTABLE}" "${HDMI_BOOT_PACKER}"
-                    "$<TARGET_FILE:${HDMI_BARS_TARGET}>" "${HDMI_APP_FILE}" "${CMAKE_OBJCOPY}"
-            DEPENDS ${HDMI_BARS_TARGET} "${HDMI_BOOT_PACKER}"
-            COMMENT "Packing HDMI Bars APP.BIN for microSD"
-            VERBATIM)
-    add_custom_target(am335x_hdmi_bars_sd DEPENDS "${HDMI_APP_FILE}")
-    add_dependencies(am335x_hdmi_bars_sd am335x_boot)
 endif()

@@ -25,9 +25,9 @@ target_include_directories(SEGGER_RTT PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/RTT
 )
 
-# Оптимизация
+# Одинаковые настройки RTT для образа и отладочного ELF.
 target_compile_options(SEGGER_RTT PRIVATE
-        $<$<CONFIG:Release>:-O0>
+        $<$<CONFIG:Release,RelWithDebInfo>:-O0>
         $<$<CONFIG:Debug>:-Os>
 )
 

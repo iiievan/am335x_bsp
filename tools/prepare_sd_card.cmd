@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal DisableDelayedExpansion
 set "SCRIPT=%~dp0prepare_sd_card.py"
 if not exist "%SCRIPT%" (
     echo Put prepare_sd_card.cmd and prepare_sd_card.py in the same tools folder.

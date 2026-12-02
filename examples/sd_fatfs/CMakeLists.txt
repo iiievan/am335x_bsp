@@ -35,9 +35,6 @@ add_am335x_firmware(${SD_FATFS_TARGET}
 
         COMPILE_DEFINITIONS
         AM335X_BAREMETAL=1
-
-        GENERATE_HEX
-        GENERATE_BIN
 )
 
 # ff.h only pulls in its own ffconf.h when FFCONF_DEF is still undefined, so force-including the
@@ -50,8 +47,3 @@ target_compile_options(${SD_FATFS_TARGET} PRIVATE
 set_source_files_properties("${FATFS_DIR}/ff.c" "${FATFS_DIR}/ffunicode.c"
         TARGET_DIRECTORY ${SD_FATFS_TARGET}
         PROPERTIES COMPILE_OPTIONS "-w")
-
-set_target_properties(${SD_FATFS_TARGET}
-        PROPERTIES
-        SUFFIX ".elf"
-)

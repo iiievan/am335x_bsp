@@ -16,7 +16,7 @@ void OnProjectLoad(void)
   Project.AddRTTSearchRange(0x40300000, 0x00010000);
   Project.AddSvdFile("Cortex-A8.svd");
   Project.AddSvdFile("../../../tools/AM335x.svd");
-  File.Open("../../../cmake-build-hdmi-sd-release/examples/hdmi_bars/am335x_hdmi_bars.elf");
+  File.Open("../../../cmake_build_relwithdebinfo/hdmi_bars/am335x_hdmi_bars.elf");
   Debug.SetConnectMode(CM_ATTACH_HALT);
   Project.SetRTT(0);
 }

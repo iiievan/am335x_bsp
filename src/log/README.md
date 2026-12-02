@@ -21,7 +21,7 @@ pull in SEGGER RTT or allocate an RTT control block/buffer.
 
 Bare-metal applications initialize RTT once with
 `HAL::LOG::rtt_backend_init()`. FreeRTOS owns its transports through the
-application logging session described in `examples/freertos/LOGGING.md`.
+application logging session described in the [FreeRTOS example](../../examples/freertos/README.md#логирование).
 
 ## Tag filtering
 

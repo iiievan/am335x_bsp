@@ -19,12 +19,4 @@ add_am335x_firmware(${EDMA_TEST_TARGET}
 
         COMPILE_DEFINITIONS
         AM335X_BAREMETAL=1
-
-        GENERATE_HEX
-        GENERATE_BIN
-)
-
-set_target_properties(${EDMA_TEST_TARGET}
-        PROPERTIES
-        SUFFIX ".elf"
 )

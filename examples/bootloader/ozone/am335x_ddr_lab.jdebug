@@ -13,7 +13,7 @@ void OnProjectLoad(void)
 
   Project.AddSvdFile("Cortex-A8.svd");
   Project.AddSvdFile("../../../tools/AM335x.svd");
-  File.Open("../../../cmake-build-ddr-lab/examples/bootloader/am335x_boot.elf");
+  File.Open("../../../cmake_build_relwithdebinfo/bootloader/am335x_ddr_lab.elf");
   Debug.SetResetMode(RM_RESET_HALT);
   Project.SetRTT(0);
 }

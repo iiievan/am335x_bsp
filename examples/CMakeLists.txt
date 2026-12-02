@@ -1,11 +1,12 @@
+set(AM335X_SD_IMAGES OFF)
+if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+    set(AM335X_SD_IMAGES ON)
+    find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
+endif()
+
 add_subdirectory(common/baremetal_runtime)
 add_subdirectory(bootloader)
 add_subdirectory(freertos)
-
-if(AM335X_BOOT_FROM_SD)
-    add_custom_target(am335x_sd_boot)
-    add_dependencies(am335x_sd_boot am335x_boot am335x_freertos_sd_image)
-endif()
 
 add_subdirectory(hdmi_bars)
 

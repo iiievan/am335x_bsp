@@ -19,7 +19,7 @@ set(COMMON_FLAGS "-mlong-calls -fdata-sections -funsigned-char -ffunction-sectio
 # Флаги компиляции
 set(CMAKE_C_FLAGS_INIT "${ARCH_OPTIONS} ${COMMON_FLAGS}")
 set(CMAKE_CXX_FLAGS_INIT "${ARCH_OPTIONS} ${COMMON_FLAGS} -fno-exceptions -fno-rtti -fno-use-cxa-atexit")
-set(CMAKE_ASM_FLAGS_INIT "${ARCH_OPTIONS} -x assembler-with-cpp -g")
+set(CMAKE_ASM_FLAGS_INIT "${ARCH_OPTIONS} -x assembler-with-cpp")
 
 # Флаги линковщика
 set(CMAKE_EXE_LINKER_FLAGS_INIT "--specs=nano.specs --specs=nosys.specs")

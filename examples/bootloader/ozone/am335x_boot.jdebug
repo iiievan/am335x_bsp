@@ -64,7 +64,7 @@ void OnProjectLoad (void)
   Project.AddSvdFile("Cortex-A8.svd");
   Project.AddSvdFile ("../../../tools/AM335x.svd");
 
-  File.Open("../../../cmake-build-debug/examples/bootloader/am335x_boot.elf");
+  File.Open("../../../cmake_build_debug/bootloader/am335x_boot.elf");
   SetRtt(0);
 
   Debug.SetResetMode(RM_RESET_HALT);
@@ -174,7 +174,7 @@ void TargetDownload (void)
    Util.Log("TargetDownload");
    Util.Log("Loading Bootloader application");
    
-   Exec.Download("../../../cmake-build-debug/examples/bootloader/am335x_boot.elf");
+   Exec.Download("../../../cmake_build_debug/bootloader/am335x_boot.elf");
 }
 
 /*********************************************************************
