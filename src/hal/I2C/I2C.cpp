@@ -26,7 +26,9 @@ namespace HAL::I2C
         constexpr unsigned controller_count = sizeof(controllers) / sizeof(controllers[0]);
         Master* owners[controller_count]{};
 
-        constexpr uint32_t errors = irq::AL | irq::NACK | irq::AERR | irq::ROVR | irq::XUDF;
+        // XRDY and ARDY drive TX progress. XUDF is read-only and can remain
+        // set at phase completion, so use it to diagnose failed transfers.
+        constexpr uint32_t errors = irq::AL | irq::NACK | irq::AERR | irq::ROVR;
         constexpr uint32_t transfer_events = errors | irq::ARDY | irq::XRDY | irq::RRDY;
         constexpr uint32_t clear_fifos = BUF_TXFIFO_CLR | BUF_RXFIFO_CLR;
         constexpr uint32_t idle_lines = SYSTEST_SDA_I_FUNC | SYSTEST_SCL_I_FUNC;
@@ -69,9 +71,7 @@ namespace HAL::I2C
                 return Status::Nack;
             if (flags & irq::AERR)
                 return Status::AccessError;
-            if (flags & irq::ROVR)
-                return Status::ReceiveOverrun;
-            return Status::TransmitUnderflow;
+            return Status::ReceiveOverrun;
         }
     }
 
@@ -291,8 +291,10 @@ namespace HAL::I2C
 
             if (m_tx_remaining != 0 || m_rx_remaining != 0)
             {
-                m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg;
-                finish_phase(Status::ShortTransfer, Phase::Recover);
+                m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg | flags;
+                const bool tx_underflow = m_phase == Phase::Transmit && (m_result.irq_status & irq::XUDF);
+                finish_phase(tx_underflow ? Status::TransmitUnderflow : Status::ShortTransfer,
+                             Phase::Recover);
                 return;
             }
             finish_phase(Status::Ok, Phase::Stop);
@@ -316,7 +318,9 @@ namespace HAL::I2C
                 if (now_ms - m_started_at < m_timeout_ms)
                     return {Status::Pending};
                 m_result.irq_status |= m_regs->I2C_IRQSTATUS_RAW.reg;
-                const Status status = m_result.status == Status::Nack ? Status::Nack : Status::Timeout;
+                Status status = m_result.status == Status::Nack ? Status::Nack : Status::Timeout;
+                if (m_phase == Phase::Transmit && (m_result.irq_status & irq::XUDF))
+                    status = Status::TransmitUnderflow;
                 finish_phase(status, Phase::Recover);
             }
         }
