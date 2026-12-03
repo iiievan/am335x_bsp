@@ -29,7 +29,7 @@ namespace HAL::I2C
         // XRDY and ARDY drive TX progress. XUDF is read-only and can remain
         // set at phase completion, so use it to diagnose failed transfers.
         constexpr uint32_t errors = irq::AL | irq::NACK | irq::AERR | irq::ROVR;
-        constexpr uint32_t transfer_events = errors | irq::ARDY | irq::XRDY | irq::RRDY;
+        constexpr uint32_t transfer_events = errors | irq::ARDY | irq::XRDY | irq::RRDY | irq::XDR | irq::RDR;
         constexpr uint32_t clear_fifos = BUF_TXFIFO_CLR | BUF_RXFIFO_CLR;
         constexpr uint32_t idle_lines = SYSTEST_SDA_I_FUNC | SYSTEST_SCL_I_FUNC;
         constexpr uint32_t wait_limit = 100'000;
@@ -94,9 +94,9 @@ namespace HAL::I2C
         owners[m_instance] = nullptr;
     }
 
-    Status Master::init(Speed speed) noexcept
+    Status Master::init(Speed speed, unsigned fifo_threshold) noexcept
     {
-        if (m_instance == controller_count || (speed != Speed::Standard && speed != Speed::Fast))
+        if (fifo_threshold == 0 || fifo_threshold > 4 || m_instance == controller_count || (speed != Speed::Standard && speed != Speed::Fast))
             return Status::InvalidArgument;
 
         {
@@ -123,6 +123,7 @@ namespace HAL::I2C
         }
 
         m_speed = speed;
+        m_threshold = fifo_threshold;
         if (!reset_controller())
         {
             owners[m_instance] = nullptr;
@@ -208,11 +209,19 @@ namespace HAL::I2C
         const bool with_stop = !transmit || m_rx_remaining == 0;
         m_phase = phase;
         regs.I2C_IRQENABLE_CLR.reg = transfer_events;
-        // A threshold field of zero means one byte. No RDR/XDR tail is necessary.
-        regs.I2C_BUF.reg = clear_fifos;
+        m_rx_ardy = false;
+        I2C_BUF_reg_t buffer{};
+        buffer.reg = clear_fifos;
+        buffer.b.TXTRSH = m_threshold - 1;
+        buffer.b.RXTRSH = m_threshold - 1;
+        regs.I2C_BUF.reg = buffer.reg;
         regs.I2C_IRQSTATUS.reg = irq::W1C;
-        regs.I2C_CNT.reg = transmit ? m_tx_remaining : m_rx_remaining;
-        regs.I2C_IRQENABLE_SET.reg = errors | irq::ARDY | (transmit ? irq::XRDY : irq::RRDY);
+        const auto length = transmit ? m_tx_remaining : m_rx_remaining;
+        regs.I2C_CNT.reg = length;
+        uint32_t enabled = errors | irq::ARDY | (transmit ? irq::XRDY : irq::RRDY);
+        if (length % m_threshold)
+            enabled |= transmit ? irq::XDR : irq::RDR;
+        regs.I2C_IRQENABLE_SET.reg = enabled;
         regs.I2C_CON.reg = con::EN | con::MST | con::STT |
                        (transmit ? con::TRX : 0u) | (with_stop ? con::STP : 0u);
     }
@@ -256,32 +265,63 @@ namespace HAL::I2C
             return;
         }
 
-        if (m_phase == Phase::Receive && (flags & irq::RRDY))
+        if (m_phase == Phase::Receive && (flags & (irq::RRDY | irq::RDR)))
         {
-            if (m_rx_remaining == 0)
+            const auto event = (flags & irq::RDR) ? irq::RDR : irq::RRDY;
+            const unsigned count = event == irq::RDR ? regs.I2C_BUFSTAT.b.RXSTAT : m_threshold;
+            if (count == 0 || count > m_rx_remaining)
             {
                 m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg;
                 finish_phase(Status::ReceiveOverrun, Phase::Recover);
                 return;
             }
-            *m_rx++ = static_cast<uint8_t>(regs.I2C_DATA.reg);
-            --m_rx_remaining;
-            regs.I2C_IRQSTATUS.reg = irq::RRDY;
+            // TRM table 21-12: acknowledge draining before accessing DATA.
+            if (event == irq::RDR)
+                regs.I2C_IRQSTATUS.reg = flags & (irq::RRDY | irq::RDR);
+            for (unsigned i = 0; i < count; ++i)
+                *m_rx++ = static_cast<uint8_t>(regs.I2C_DATA.reg);
+            m_rx_remaining -= count;
+            m_result.rx_bytes += count;
+            m_result.fifo_events |= event;
+            if (event == irq::RRDY)
+                regs.I2C_IRQSTATUS.reg = event;
         }
 
-        if (m_phase == Phase::Transmit && (flags & irq::XRDY))
+        if (m_phase == Phase::Transmit && (flags & (irq::XRDY | irq::XDR)))
         {
-            if (m_tx_remaining != 0 && (flags & irq::ARDY) == 0)
+            const auto event = (flags & irq::XDR) ? irq::XDR : irq::XRDY;
+            if (m_tx_remaining && !(flags & irq::ARDY))
             {
-                regs.I2C_DATA.reg = *m_tx++;
-                --m_tx_remaining;
+                const unsigned count = event == irq::XDR ? regs.I2C_BUFSTAT.b.TXSTAT : m_threshold;
+                if (count == 0 || count > m_tx_remaining)
+                {
+                    m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg;
+                    finish_phase(Status::ShortTransfer, Phase::Recover);
+                    return;
+                }
+                if (event == irq::XDR)
+                    regs.I2C_IRQSTATUS.reg = flags & (irq::XRDY | irq::XDR);
+                for (unsigned i = 0; i < count; ++i)
+                    regs.I2C_DATA.reg = *m_tx++;
+                m_tx_remaining -= count;
+                m_result.tx_bytes += count;
+                m_result.fifo_events |= event;
             }
             if (m_tx_remaining == 0)
-                regs.I2C_IRQENABLE_CLR.reg = irq::XRDY;
-            regs.I2C_IRQSTATUS.reg = irq::XRDY;
+                regs.I2C_IRQENABLE_CLR.reg = irq::XRDY | irq::XDR;
+            if (event == irq::XRDY || (flags & irq::ARDY))
+                regs.I2C_IRQSTATUS.reg = event;
         }
 
-        if (flags & irq::ARDY)
+        // The bus may finish before the CPU has drained all buffered RX bytes.
+        if (m_phase == Phase::Receive && m_threshold > 1 && (flags & irq::ARDY) && m_rx_remaining)
+        {
+            m_rx_ardy = true;
+            regs.I2C_IRQENABLE_CLR.reg = irq::ARDY;
+            regs.I2C_IRQSTATUS.reg = irq::ARDY;
+            return;
+        }
+        if ((flags & irq::ARDY) || (m_rx_ardy && m_rx_remaining == 0))
         {
             if (m_phase == Phase::Transmit && m_tx_remaining == 0 && m_rx_remaining != 0)
             {

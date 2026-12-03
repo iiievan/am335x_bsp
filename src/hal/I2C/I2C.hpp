@@ -35,6 +35,10 @@ namespace HAL::I2C
     {
         Status status;
         uint32_t irq_status = 0;
+        // Count DATA accesses and record only FIFO events actually serviced.
+        uint16_t tx_bytes = 0;
+        uint16_t rx_bytes = 0;
+        uint32_t fifo_events = 0;
     };
 
     [[nodiscard]] const char* status_name(Status status) noexcept;
@@ -51,7 +55,7 @@ namespace HAL::I2C
 
         // Configure the board's pinmux and initialize INTC before calling init.
         // The I2C functional clock must be 48 MHz.
-        [[nodiscard]] Status init(Speed speed = Speed::Standard) noexcept;
+        [[nodiscard]] Status init(Speed speed = Speed::Standard, unsigned fifo_threshold = 1) noexcept;
 
         // Buffers remain owned by the caller until poll returns a terminal status.
         // A TX+RX request sends a repeated START with no STOP between phases.
@@ -81,6 +85,8 @@ namespace HAL::I2C
         const unsigned m_instance;
         bool m_initialized = false;
         Speed m_speed = Speed::Standard;
+        unsigned m_threshold = 1;
+        bool m_rx_ardy = false;
         Phase m_phase = Phase::Idle;
         Result m_result{Status::NotInitialized};
         const uint8_t* m_tx = nullptr;

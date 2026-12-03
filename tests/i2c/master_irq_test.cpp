@@ -61,6 +61,79 @@ namespace
         assert(master.poll(1).status == Status::Ok);
         assert(data[0] == 0xAA && data[1] == 0x55);
     }
+
+    void set_counts(AM335x_I2C_Type& regs, unsigned tx, unsigned rx)
+    {
+        uint32_t value = tx | (rx << 8);
+        auto* image = reinterpret_cast<unsigned char*>(&regs);
+        std::memcpy(image + offsetof(AM335x_I2C_Type, I2C_BUFSTAT), &value, sizeof(value));
+    }
+
+    void test_arbitration(Master& bus, AM335x_I2C_Type& regs, uint32_t flags)
+    {
+        const uint8_t offset = 0;
+        uint8_t byte{};
+        assert(bus.start(0x50, &offset, 1, &byte, 1, 0) == Status::Pending);
+        const auto control = regs.I2C_CON.reg;
+        assert(!(control & con::STP));
+        interrupt(regs, flags);
+        const auto lost = bus.poll(1);
+        assert(lost.status == Status::ArbitrationLost && (lost.irq_status & irq::AL));
+        assert(regs.I2C_CON.reg == control && lost.tx_bytes == 0);
+        assert(bus.start(0x50, &offset, 1, &byte, 1, 2) == Status::BusBusy);
+        regs.I2C_IRQSTATUS_RAW.reg = 0;
+        read_eeprom(bus, regs);
+    }
+
+    void test_fifo(Master& bus, AM335x_I2C_Type& regs, unsigned threshold,
+                   unsigned tx_len, unsigned rx_len, bool early_ardy)
+    {
+        uint8_t tx[64]{}, rx[64]{};
+        for (unsigned i = 0; i < tx_len; ++i)
+            tx[i] = i + 1;
+        assert(bus.start(0x50, tx, tx_len, rx, rx_len, 0) == Status::Pending);
+        uint32_t events = 0;
+        for (unsigned done = 0; done < tx_len;)
+        {
+            const bool tail = tx_len - done < threshold;
+            const unsigned count = tail ? tx_len - done : threshold;
+            const auto event = tail ? irq::XDR : irq::XRDY;
+            assert(regs.I2C_BUF.b.TXTRSH + 1u == threshold);
+            assert(regs.I2C_IRQENABLE_SET.reg & event);
+            set_counts(regs, count, 0);
+            interrupt(regs, event);
+            done += count;
+            assert(regs.I2C_DATA.reg == tx[done - 1]);
+            events |= event;
+        }
+        if (tx_len)
+            interrupt(regs, irq::ARDY);
+        if (rx_len && early_ardy)
+        {
+            interrupt(regs, irq::ARDY);
+            assert(bus.poll(1).status == Status::Pending);
+        }
+        for (unsigned done = 0; done < rx_len;)
+        {
+            const bool tail = rx_len - done < threshold;
+            const unsigned count = tail ? rx_len - done : threshold;
+            const auto event = tail ? irq::RDR : irq::RRDY;
+            assert(regs.I2C_BUF.b.RXTRSH + 1u == threshold);
+            assert(regs.I2C_IRQENABLE_SET.reg & event);
+            set_counts(regs, 0, count);
+            regs.I2C_DATA.reg = done + 0x30;
+            interrupt(regs, event | (!early_ardy && done + count == rx_len ? irq::ARDY : 0u));
+            for (unsigned i = 0; i < count; ++i)
+                assert(rx[done + i] == done + 0x30);
+            done += count;
+            events |= event;
+        }
+        complete_stop(regs);
+        const auto r = bus.poll(3);
+        assert(r.status == Status::Ok && r.tx_bytes == tx_len && r.rx_bytes == rx_len);
+        assert(r.fifo_events == events);
+    }
+
 }
 
 namespace HAL::INTC
@@ -158,8 +231,34 @@ int main()
         assert(data == 0xFF && regs.I2C_CON.reg == con::EN);
         regs.I2C_IRQSTATUS_RAW.reg = 0;
         read_eeprom(master, regs);
+        test_arbitration(master, regs, irq::AL);
+        test_arbitration(master, regs, irq::AL | irq::NACK | irq::XRDY);
+        assert(master.init(Speed::Fast, 0) == Status::InvalidArgument);
+        assert(master.init(Speed::Fast, 5) == Status::InvalidArgument);
+        const Speed speeds[]{Speed::Standard, Speed::Fast};
+        for (const auto speed : speeds)
+        {
+            for (unsigned threshold = 2; threshold <= 4; ++threshold)
+            {
+                assert(master.init(speed, threshold) == Status::Ok);
+                test_fifo(master, regs, threshold, 2, 64, false);
+                test_fifo(master, regs, threshold, 7, 7, true);
+                test_fifo(master, regs, threshold, 1, 1, false);
+                test_fifo(master, regs, threshold, 7, 0, false);
+                test_fifo(master, regs, threshold, 0, 7, false);
+            }
+        }
+        uint8_t guard[3]{0x11, 0x22, 0x33};
+        assert(master.start(0x50, nullptr, 0, guard + 1, 1, 0) == Status::Pending);
+        set_counts(regs, 0, 2);
+        interrupt(regs, irq::RDR | irq::ARDY);
+        assert(master.poll(1).status == Status::ReceiveOverrun);
+        assert(guard[0] == 0x11 && guard[1] == 0x22 && guard[2] == 0x33);
+        regs.I2C_IRQSTATUS_RAW.reg = 0;
+        test_fifo(master, regs, 4, 2, 7, false);
+
     }
 
     munmap(mapping, page_length);
-    std::puts("PASS: 0x1410 refill, 0x1404 completion, NACK priority, XUDF and AERR recovery");
+    std::puts("PASS: 0x1410 refill, 0x1404 completion, NACK priority, XUDF and AERR recovery; AL and FIFO thresholds 2..4");
 }

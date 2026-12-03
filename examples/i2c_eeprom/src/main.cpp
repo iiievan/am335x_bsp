@@ -62,9 +62,8 @@ namespace
         }
     }
 
-    bool print_board_eeprom(Master& bus) noexcept
+    bool print_board_eeprom(Master& bus, uint8_t (&data)[64]) noexcept
     {
-        uint8_t data[64]{};
         const auto result = read_eeprom(bus, board_eeprom, 0, data, sizeof(data));
         if (result.status != Status::Ok)
         {
@@ -82,6 +81,13 @@ namespace
                 return false;
             }
         }
+        const bool counts_ok = result.tx_bytes == 2 && result.rx_bytes == sizeof(data) &&
+                               result.fifo_events == (REGS::I2C::irq::XRDY | REGS::I2C::irq::RRDY);
+        LOG_I(tag, "EEPROM IRQ bytes: TX=%u RX=%u signature=OK events=%04X %s",
+              unsigned(result.tx_bytes), unsigned(result.rx_bytes), unsigned(result.fifo_events),
+              counts_ok ? "PASS" : "FAIL");
+        if (!counts_ok)
+            return false;
         LOG_I(tag, "Board %.8s, revision %.4s, serial %.12s",
               reinterpret_cast<const char*>(data + 4),
               reinterpret_cast<const char*>(data + 12),
@@ -210,6 +216,138 @@ namespace
             report_error("I2C2 NACK: FAIL", address, result);
     }
 
+    void test_fifo(Master& bus, Speed speed, const uint8_t (&reference)[64]) noexcept
+    {
+        using namespace REGS::I2C;
+        const auto status = bus.init(speed, 4);
+        if (status != Status::Ok)
+        {
+            LOG_E(tag, "FIFO4 init: %s", HAL::I2C::status_name(status));
+            return;
+        }
+        const unsigned lengths[]{64, 7};
+        for (const unsigned length : lengths)
+        {
+            uint8_t data[64]{};
+            const auto r = read_eeprom(bus, board_eeprom, 0, data, length);
+            const uint32_t expected = irq::XDR | irq::RRDY | (length == 7 ? irq::RDR : 0u);
+            bool match = r.status == Status::Ok;
+            for (unsigned i = 0; match && i < length; ++i)
+                match = data[i] == reference[i];
+            const bool ok = match && r.tx_bytes == 2 && r.rx_bytes == length && r.fifo_events == expected;
+            LOG_I(tag, "FIFO4 len=%u TX=%u RX=%u XDR=%u RRDY=%u RDR=%u match=%u %s (%s RAW=%04X)",
+                  length, unsigned(r.tx_bytes), unsigned(r.rx_bytes), unsigned(bool(r.fifo_events & irq::XDR)),
+                  unsigned(bool(r.fifo_events & irq::RRDY)), unsigned(bool(r.fifo_events & irq::RDR)),
+                  unsigned(match), ok ? "PASS" : "FAIL", HAL::I2C::status_name(r.status), unsigned(r.irq_status));
+        }
+    }
+
+    volatile uint32_t forced_al_masked;
+    volatile uint32_t forced_al_raw;
+
+    void capture_al_irq(void*) noexcept
+    {
+        using namespace REGS::I2C;
+        auto& regs = *reinterpret_cast<AM335x_I2C_Type*>(AM335x_I2C_2_BASE);
+        forced_al_raw = regs.I2C_IRQSTATUS_RAW.reg;
+        forced_al_masked = regs.I2C_IRQSTATUS.reg;
+        regs.I2C_IRQENABLE_CLR.reg = irq::AL;
+        regs.I2C_IRQSTATUS.reg = irq::AL;
+    }
+
+    // Verify the physical IRQ route while the master is idle. No START is issued.
+    void test_forced_al() noexcept
+    {
+        using namespace REGS::I2C;
+        constexpr auto line = REGS::INTC::I2C2INT;
+        auto& regs = *reinterpret_cast<AM335x_I2C_Type*>(AM335x_I2C_2_BASE);
+        if (regs.I2C_IRQSTATUS_RAW.b.BB || !regs.I2C_SYSTEST.b.SCL_I_FUNC || !regs.I2C_SYSTEST.b.SDA_I_FUNC)
+        {
+            LOG_W(tag, "I2C2 AL forced IRQ: SKIP (bus busy)");
+            return;
+        }
+        HAL::INTC::mask_interrupt(line);
+        const auto saved_handler = HAL::INTC::interrupt_vectors[line];
+        const auto saved_enable = regs.I2C_IRQENABLE_SET.reg;
+        const auto saved_test = regs.I2C_SYSTEST.reg;
+        regs.I2C_IRQENABLE_CLR.reg = irq::EVENTS;
+        regs.I2C_IRQSTATUS.reg = irq::W1C;
+        forced_al_masked = 0;
+        forced_al_raw = 0;
+        HAL::INTC::register_handler(line, capture_al_irq);
+        regs.I2C_SYSTEST.b.ST_EN = 1;
+        regs.I2C_SYSTEST.b.SSB = 1;
+        const auto raised = regs.I2C_IRQSTATUS_RAW.reg;
+        regs.I2C_SYSTEST.b.SSB = 0;
+        regs.I2C_IRQENABLE_SET.reg = irq::AL;
+        HAL::INTC::unmask_interrupt(line);
+        const auto started = now_ms();
+        while (!forced_al_masked && now_ms() - started < 10)
+            __asm__ volatile("wfi");
+
+        HAL::INTC::mask_interrupt(line);
+        regs.I2C_IRQENABLE_CLR.reg = irq::EVENTS;
+        regs.I2C_SYSTEST.reg = saved_test;
+        regs.I2C_IRQSTATUS.reg = irq::W1C;
+        HAL::INTC::register_handler(line, saved_handler);
+        regs.I2C_IRQENABLE_SET.reg = saved_enable;
+        HAL::INTC::unmask_interrupt(line);
+        const bool ok = (raised & irq::AL) && forced_al_masked == irq::AL && (forced_al_raw & irq::AL);
+        LOG_I(tag, "I2C2 AL forced IRQ: %s (raised=%04X RAW=%04X masked=%04X)",
+              ok ? "PASS" : "FAIL", unsigned(raised), unsigned(forced_al_raw), unsigned(forced_al_masked));
+    }
+
+#if AM335X_I2C_EEPROM_EXTERNAL_AL
+    void test_external_al(Master& bus) noexcept
+    {
+        uint8_t before[16]{}, after[16]{}, byte{};
+        const auto target = read_eeprom(bus, 0x54, 0, before, sizeof(before));
+        const auto probe = [&] { return bus.transfer(0x3F, nullptr, 0, &byte, 1, now_ms); };
+        const auto reference = probe();
+        if (reference.status != Status::Nack)
+        {
+            report_error("I2C2 external AL: fixture expects free addr", 0x3F, reference);
+            return;
+        }
+        LOG_I(tag, "I2C2 external AL: arm injector now (10 s)");
+        const auto started = now_ms();
+        do
+        {
+            const auto result = probe();
+            if (result.status == Status::ArbitrationLost && (result.irq_status & REGS::I2C::irq::AL))
+            {
+                const auto lost_at = now_ms();
+                Result retry{Status::BusBusy};
+                do
+                {
+                    retry = probe();
+                } while (retry.status == Status::BusBusy && now_ms() - lost_at < 250);
+                LOG_I(tag, "I2C2 external AL: %s (RAW=%04X next=%s)",
+                      retry.status == reference.status ? "PASS" : "FAIL", unsigned(result.irq_status),
+                      HAL::I2C::status_name(retry.status));
+                if (target.status == Status::Ok)
+                {
+                    const auto check = read_eeprom(bus, 0x54, 0, after, sizeof(after));
+                    bool valid = check.status == Status::Ok;
+                    for (unsigned i = 0; valid && i < sizeof(before); ++i)
+                        valid = after[i] == before[i];
+                    LOG_I(tag, "I2C2 EEPROM data after external AL: %s", valid ? "PASS" : "FAIL");
+                }
+                else
+                    LOG_W(tag, "I2C2 EEPROM data after external AL: SKIP (no reference from 0x54)");
+                return;
+            }
+            if (result.status != Status::BusBusy && result.status != Status::Nack)
+            {
+                report_error("I2C2 external AL: FAIL", 0x3F, result);
+                return;
+            }
+            __asm__ volatile("wfi");
+        } while (now_ms() - started < 10000);
+        LOG_W(tag, "I2C2 external AL: NOT OBSERVED");
+    }
+#endif
+
     void run_pass(Speed speed, bool fault_demo) noexcept
     {
         const auto speed_khz = static_cast<unsigned>(speed) / 1000u;
@@ -222,7 +360,8 @@ namespace
         {
             if (fault_demo)
                 test_rx_underflow(onboard);
-            board_ok = print_board_eeprom(onboard);
+            uint8_t reference[64]{};
+            board_ok = print_board_eeprom(onboard, reference);
             if (fault_demo)
             {
                 if (board_ok)
@@ -234,6 +373,10 @@ namespace
             print_register(onboard, "TPS65217 STATUS", pmic, 0x0A);
             print_register(onboard, "TDA19988 CEC HPD/RXSENS", cec, 0xFE);
             print_hdmi_version(onboard);
+            if (AM335X_I2C_EEPROM_FAULT_DEMO && board_ok)
+                test_fifo(onboard, speed, reference);
+            else if (AM335X_I2C_EEPROM_FAULT_DEMO)
+                LOG_W(tag, "FIFO4: SKIP (no valid reference)");
         }
         else
         {
@@ -245,7 +388,14 @@ namespace
         if (cape_status == Status::Ok)
         {
             if (fault_demo)
+            {
+                test_forced_al();
                 test_nack(cape);
+            }
+#if AM335X_I2C_EEPROM_EXTERNAL_AL
+            if (speed == Speed::Standard)
+                test_external_al(cape);
+#endif
             print_cape_eeproms(cape);
         }
         else
