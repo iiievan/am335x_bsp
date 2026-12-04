@@ -11,7 +11,7 @@ add_am335x_firmware(${EDMA_TEST_TARGET}
 
         LIBRARIES
         am335x::bsp
-        am335x::log_rtt
+        "$<$<NOT:$<CONFIG:Release>>:am335x::log_rtt>"
         am335x::baremetal_runtime
 
         INCLUDE_DIRECTORIES
@@ -19,4 +19,5 @@ add_am335x_firmware(${EDMA_TEST_TARGET}
 
         COMPILE_DEFINITIONS
         AM335X_BAREMETAL=1
+        AM335X_EDMA_LOG_UART=$<IF:$<CONFIG:Release>,1,0>
 )

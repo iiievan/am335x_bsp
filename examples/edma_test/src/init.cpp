@@ -3,9 +3,13 @@
 #include "startup/cp15.h"
 #include "regs/REGS.hpp"
 #include "log/log.h"
+#if AM335X_EDMA_LOG_UART
+#include <cstring>
+#include "log/sinks/UartSink.hpp"
+#else
 #include "log/sinks/RttSink.hpp"
+#endif
 #include "hal/INTC.hpp"
-#include "hal/sysTimer.hpp"
 #include "hal/boards/beaglebone_black.hpp"
 #include "hal/MMU.hpp"
 
@@ -42,14 +46,13 @@ static uint32_t const vec_tbl[15] =
     reinterpret_cast<uint32_t>(FIQHandler)
 };
 
-extern HAL::TIMERS::sysTimer<SYST_t> sys_time;
-
 static void mpu_pll_init();
 static void core_pll_init();
 static void per_pll_init();
 static void interface_clocks_init();
 
-struct alignas(8) FaultContext
+// The assembly frame is word-aligned. SP is aligned separately before the call.
+struct FaultContext
 {
     uint32_t r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12;
     uint32_t fault_pc;
@@ -58,8 +61,53 @@ struct alignas(8) FaultContext
     uint32_t dfar_ifar;
 };
 
+#if AM335X_EDMA_LOG_UART
+static HAL::UART::uart0_t* abort_uart;
+
+static constexpr uint32_t abort_tx_timeout = 5'000'000;
+
+static bool write_abort_text(const char* text) noexcept
+{
+    return abort_uart->put_data_bounded(text, std::strlen(text), abort_tx_timeout);
+}
+
+static bool write_abort_register(const char* label, uint32_t value) noexcept
+{
+    static constexpr char digits[] = "0123456789ABCDEF";
+    char line[] = "00000000\r\n";
+    for (unsigned i = 0; i < 8; ++i)
+        line[i] = digits[(value >> (28u - 4u * i)) & 0x0Fu];
+    return write_abort_text(label) &&
+           abort_uart->put_data_bounded(line, sizeof(line) - 1, abort_tx_timeout);
+}
+
+// The Abort stack is small. Use bounded polling and fixed-width hex here.
+static void report_uart_abort(const FaultContext& ctx, bool prefetch) noexcept
+{
+    if (abort_uart == nullptr)
+        return;
+    HAL::INTC::master_IRQ_disable();
+    HAL::INTC::master_FIQ_disable();
+
+    const char* heading = prefetch ? "\r\n[E][ABORT] === PREFETCH ABORT DETECTED ===\r\n"
+                                   : "\r\n[E][ABORT] === DATA ABORT DETECTED ===\r\n";
+    const uint32_t fsr = ctx.dfsr_ifsr;
+    const uint32_t status = (fsr & 0x0Fu) | ((fsr >> 6) & 0x10u);
+    if (!write_abort_text(heading) ||
+        !write_abort_register("Faulting PC : 0x", ctx.fault_pc) ||
+        !write_abort_register(prefetch ? "IFAR (Addr) : 0x" : "DFAR (Addr) : 0x", ctx.dfar_ifar) ||
+        !write_abort_register(prefetch ? "IFSR        : 0x" : "DFSR        : 0x", fsr) ||
+        !write_abort_register("Status      : 0x", status))
+        return;
+    (void)write_abort_register("SPSR        : 0x", ctx.spsr);
+}
+#endif
+
 extern "C" __attribute__((noinline)) void c_data_abort_handler(const FaultContext* ctx)
 {
+#if AM335X_EDMA_LOG_UART
+    report_uart_abort(*ctx, false);
+#else
     uint32_t dfsr = ctx->dfsr_ifsr;
     uint32_t status_code = (dfsr & 0x0F) | ((dfsr >> 6) & 0x10);
 
@@ -75,6 +123,7 @@ extern "C" __attribute__((noinline)) void c_data_abort_handler(const FaultContex
         (unsigned)status_code,
         (unsigned)ctx->spsr
     );
+#endif
 
     while (true) {
         __asm volatile("nop");
@@ -83,6 +132,9 @@ extern "C" __attribute__((noinline)) void c_data_abort_handler(const FaultContex
 
 extern "C" __attribute__((noinline)) void c_prefetch_abort_handler(const FaultContext* ctx)
 {
+#if AM335X_EDMA_LOG_UART
+    report_uart_abort(*ctx, true);
+#else
     uint32_t ifsr = ctx->dfsr_ifsr;
     uint32_t status_code = (ifsr & 0x0F) | ((ifsr >> 6) & 0x10);
     bool is_thumb = (ctx->spsr & (1u << 5)) != 0;
@@ -121,6 +173,7 @@ extern "C" __attribute__((noinline)) void c_prefetch_abort_handler(const FaultCo
         is_thumb ? "Thumb" : "ARM",
         opcode_str
     );
+#endif
 
     while (true) {
         __asm volatile("nop");
@@ -140,50 +193,56 @@ static void copy_vector_table()
     }
 }
 
+#if !AM335X_EDMA_LOG_UART
 static void rtt_cache_clean()
 {
-    // Очищаем и инвалидируем кэш для RTT области
-    // RTT область: 0x40300000 - 0x40310000 (64KB)
+    // Очищаем и инвалидируем кэш для RTT области в OCMC.
     cp15_D_cache_clean_flush_buff(0x40300000, 0x10000);
     cp15_I_cache_flush_buff(0x40300000, 0x10000);
     cp15_DSB_ISB_sync_barrier();
 }
+#endif
 
-static void input_callback(char c);
+static void init_clocks()
+{
+    mpu_pll_init();
+    core_pll_init();
+    per_pll_init();
+    interface_clocks_init();
+}
 
 bool init_board()
 {
     copy_vector_table();
 
+#if AM335X_EDMA_LOG_UART
+    // Stabilize the UART clock before registering the sink and logging MMU setup.
+    init_clocks();
+    auto& uart = Board::get_uart0();
+    if (!uart.set_baudrate(REGS::UART::KBPS_115_2))
+        return false;
+    abort_uart = &uart;
+    static HAL::LOG::UartSink<HAL::UART::uart0_t> sink{uart};
+    if (!sink.registered())
+        return false;
+#else
     if (!HAL::LOG::rtt_backend_init())
         return false;
+#endif
     LOG_I(TAG, "=== AM335x EDMA test starting ===");
+
+#if !AM335X_EDMA_LOG_UART
     rtt_cache_clean();
-
+#endif
     init_memory();
+#if !AM335X_EDMA_LOG_UART
+    init_clocks();
+#endif
 
-    mpu_pll_init();
-    core_pll_init();
-    per_pll_init();
-    interface_clocks_init();
-
-    HAL::INTC::init();              //Initializing the ARM Interrupt Controller.
-
+    HAL::INTC::init();
     Board::init_user_leds();
-
-    Board::get_uart0().init(input_callback);
-
-    Board::get_uart0().put_string((char *)"\r\n Application started... \r\n");
-    Board::get_uart0().put_string((char *)"UART0 initialized... \r\n");
-
     HAL::INTC::master_IRQ_enable();
-
     return true;
-}
-
-void input_callback(const char c)
-{
-    Board::get_uart0().put_char(c);
 }
 
 static void mpu_pll_init()
