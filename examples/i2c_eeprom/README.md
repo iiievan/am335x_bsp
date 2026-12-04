@@ -85,20 +85,11 @@ Fast-mode Plus (1 МГц) и High-speed mode (3,4 МГц) выходят за п
   настоящий `NACK`. Если по этому адресу есть устройство и оно ответило,
   результат проверки — `SKIP`.
 
-Строки RTT первого прохода на 100 кГц совпали в обоих прогонах на BBB Rev C.
-
-```text
-[    0.002]: [I][i2c_eeprom]: Forced I2C0 RX FIFO underflow on addr 0x50
-[    0.004]: [I][i2c_eeprom]: I2C0 RX underflow: PASS (ACCESS_ERROR, IRQ_RAW=018C)
-[    0.017]: [I][i2c_eeprom]: I2C0 EEPROM read after fault demo: PASS
-[    0.024]: [I][i2c_eeprom]: I2C2 NACK self-test on addr 0x57
-[    0.025]: [I][i2c_eeprom]: I2C2 NACK: PASS (IRQ_RAW=0106)
-```
-
 После `ACCESS_ERROR` следующее чтение вернуло все 64 байта EEPROM BBB.
-После `NACK` на I²C2 пример с установленным cape сразу прочитал EEPROM по
-адресу `0x54`. При сбое RX-теста строка `FAIL` содержит снимок регистров
-подготовительной фазы (`setup RAW`, `CON` и `BUFSTAT`).
+На I²C2 после принудительного AL и переинициализации контроллера первый
+запрос по `0x57` дал ожидаемый NACK. При сбое RX-теста строка `FAIL`
+содержит снимок регистров подготовительной фазы (`setup RAW`, `CON` и
+`BUFSTAT`). [Аппаратные логи обеих проверок](#cape-rtt).
 
 Содержимое EEPROM при проверках сохраняется. Для прогона без самопроверки выставь
 `AM335X_I2C_EEPROM_FAULT_DEMO=OFF` в настройках CMake и пересобери пример.
@@ -108,7 +99,7 @@ Fast-mode Plus (1 МГц) и High-speed mode (3,4 МГц) выходят за п
 Обычный проход читает эталонные 64 байта из EEPROM BBB с порогом 1. ISR
 считает обращения к DATA раздельно по направлениям и запоминает события,
 по которым действительно передавал байты. Все сообщения RTT печатаются в основном цикле.
-После проверки сигнатуры ожидается строка:
+После проверки сигнатуры пример выводит такую строку.
 
 ```text
 EEPROM IRQ bytes: TX=2 RX=64 signature=OK events=0018 PASS
@@ -128,7 +119,15 @@ EEPROM IRQ bytes: TX=2 RX=64 signature=OK events=0018 PASS
 У каждой строки `FIFO4` свой результат. Значения `XDR=1`, `RRDY=1`
 и `RDR=1` обозначают факт обслуживания, а `TX` и `RX` — количество байтов.
 Общий итог `Board EEPROM` относится к обычному чтению встроенной EEPROM.
-Таблица задаёт ожидаемые результаты нового теста для проверки по RTT.
+После исправления оба чтения прошли на 100 и 400 кГц с Repliclay и без него.
+
+На BBB в первом прогоне 64 байта проходили на обеих частотах. При 400 кГц
+проходил и тест на 7 байт. При 100 кГц HAL возвращал `RECEIVE_OVERRUN`
+с `TX=2 RX=7` и `RAW=2104` (RDR, BF, ARDY). На модели эту последовательность
+воспроизвёл повторный RDR после чтения последнего байта, когда `RXSTAT=0`.
+HAL подтверждает такой RDR без чтения DATA и учитывает ARDY для завершения
+запроса. Если количество байтов в FIFO превышает оставшееся место в буфере,
+HAL возвращает `RECEIVE_OVERRUN`.
 
 В HAL порог задаётся как `master.init(speed, 4)`. Допустимы 1–4 байта,
 по умолчанию 1. EDMA для этого режима не используется. Описание FIFO
@@ -136,12 +135,17 @@ EEPROM IRQ bytes: TX=2 RX=64 signature=OK events=0018 PASS
 
 ### Проверка потери арбитража
 
-**Одна BBB.** При включённом FAULT_DEMO перед опросом cape пример использует
+**Принудительный IRQ через SSB.** При включённом FAULT_DEMO перед опросом cape пример использует
 `I2C_SYSTEST.SSB` на свободной I²C2. Он разрешает только AL и проверяет
 приход IRQ в тестовый обработчик AINTC. Признак успеха —
-`I2C2 AL forced IRQ: PASS` с `masked=0001`. Снимок RAW может содержать
-другие биты, поскольку SSB выставляет сразу шесть флагов. Затем пример
-восстанавливает маску и обычный обработчик. START на шину этот тест не выдаёт.
+`I2C2 AL forced IRQ: PASS` с `masked=0001`. На BBB при этом наблюдалось
+`raised=7FFF`. Среди установленных SSB флагов был ROVR, и первый запрос
+на `0x57` возвращал `RECEIVE_OVERRUN` с `IRQ_RAW=1800`.
+Теперь после SSB пример восстанавливает обычный обработчик и
+переинициализирует I²C2 перед проверкой NACK. Сброс контроллера очищает ROVR.
+При ошибке сброса пример пишет `I2C2 reset after SSB` со статусом.
+[AM335x TRM, таблица 21-12](https://www.ti.com/lit/ug/spruh73q/spruh73q.pdf).
+
 Реакция HAL на AL во время активной транзакции отдельно проверяется в
 `tests/i2c/master_irq_test.cpp` и в стендовом режиме ниже.
 
@@ -160,6 +164,17 @@ NACK по `0x3F`, затем 10 секунд посылает запросы ч�
 Если перед тестом прочиталась EEPROM на `0x54`, отдельная строка показывает
 результат повторного чтения и сравнения 16 байтов. При отсутствии эталона
 выводится SKIP. `NOT OBSERVED` означает, что за окно проверки AL не возник.
+
+**TODO — физический AL на одной BBB.** Если понадобится стендовая проверка
+без второго контроллера, добавить отдельный тестовый режим. Снять cape и
+подключить свободный GPIO перемычкой к SDA на P9.20. Сохранить режим I²C2
+на P9.20 и P9.19. На 100 кГц при чтении со свободного адреса `0x3F`
+синхронизировать импульс с адресным тактом, на котором I²C2 передаёт единицу.
+Вспомогательный GPIO должен уметь только притягивать SDA к нулю и отпускать
+линию через вход Hi-Z. Тест считается пройденным, когда HAL возвращает
+`ARBITRATION_LOST` с битом AL в RAW, а после освобождения шины повторный
+запрос к `0x3F` возвращает `NACK`.
+[Распиновка BBB](https://docs.beagleboard.org/boards/beaglebone/black/ch07.html).
 
 ## Что читает пример
 
@@ -201,33 +216,76 @@ I²C2 ожидается `no ACK` для `0x54`–`0x57`. Драйвер зав�
 
 <a id="cape-rtt"></a>
 
-### Аппаратный лог с Repliclay и без него
+### Аппаратные логи с Repliclay и без него
 
-В каждом из двух прогонов BBB Rev C проверка встроенной EEPROM прошла три
-раза на 100 кГц и два раза на 400 кГц. С Repliclay пример каждый раз считал
-одинаковые 16 байт на I²C2. Без cape все четыре адреса на обеих скоростях
-дали `no ACK`. Ниже приведены выдержки из RTT.
+Выдержки из первых проходов на 100 и 400 кГц после исправлений RDR и SSB.
+Оба прогона выполнены с включёнными `AM335X_I2C_EEPROM_FAULT_DEMO` и
+`AM335X_I2C_EEPROM_EXTERNAL_AL`. Внешний инжектор не подключался, поэтому
+`external AL: NOT OBSERVED` здесь ожидаем. `AL forced IRQ: PASS` подтверждает
+доставку принудительного IRQ через AINTC.
 
 **С Repliclay**
 
 ```text
-[    0.028]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x54, first 16 bytes
-[    0.029]: [I][i2c_eeprom]: 0000  41 61 EE 62 43 63 44 64 45 65 46 66 47 67 48 68
-[    0.033]: [I][i2c_eeprom]: Board EEPROM: PASS on 100 kHz
-[    1.048]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x54, first 16 bytes
-[    1.049]: [I][i2c_eeprom]: 0000  41 61 EE 62 43 63 44 64 45 65 46 66 47 67 48 68
-[    1.053]: [I][i2c_eeprom]: Board EEPROM: PASS on 400 kHz
+[    0.001]: [I][i2c_eeprom]: BeagleBone Black I2C IRQ example in DDR, 100 kHz
+[    0.002]: [I][i2c_eeprom]: Forced I2C0 RX FIFO underflow on addr 0x50
+[    0.004]: [I][i2c_eeprom]: I2C0 RX underflow: PASS (ACCESS_ERROR, IRQ_RAW=018C)
+[    0.016]: [I][i2c_eeprom]: EEPROM IRQ bytes: TX=2 RX=64 signature=OK events=0018 PASS
+[    0.018]: [I][i2c_eeprom]: I2C0 EEPROM read after fault demo: PASS
+[    0.032]: [I][i2c_eeprom]: FIFO4 len=64 TX=2 RX=64 XDR=1 RRDY=1 RDR=0 match=1 PASS (OK RAW=0000)
+[    0.035]: [I][i2c_eeprom]: FIFO4 len=7 TX=2 RX=7 XDR=1 RRDY=1 RDR=1 match=1 PASS (OK RAW=0000)
+[    0.036]: [I][i2c_eeprom]: I2C2 AL forced IRQ: PASS (raised=7FFF RAW=63FF masked=0001)
+[    0.038]: [I][i2c_eeprom]: I2C2 NACK self-test on addr 0x57
+[    0.039]: [I][i2c_eeprom]: I2C2 NACK: PASS (IRQ_RAW=0106)
+[    0.042]: [I][i2c_eeprom]: I2C2 external AL: arm injector now (10 s)
+[   10.043]: [W][i2c_eeprom]: I2C2 external AL: NOT OBSERVED
+[   10.045]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x54, first 16 bytes
+[   10.046]: [I][i2c_eeprom]: 0000  41 61 EE 62 43 63 44 64 45 65 46 66 47 67 48 68
+[   10.048]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x55: no ACK
+[   10.049]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x56: no ACK
+[   10.050]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x57: no ACK
+[   10.051]: [I][i2c_eeprom]: Board EEPROM: PASS on 100 kHz
+[   11.052]: [I][i2c_eeprom]: BeagleBone Black I2C IRQ example in DDR, 400 kHz
+[   11.059]: [I][i2c_eeprom]: EEPROM IRQ bytes: TX=2 RX=64 signature=OK events=0018 PASS
+[   11.068]: [I][i2c_eeprom]: FIFO4 len=64 TX=2 RX=64 XDR=1 RRDY=1 RDR=0 match=1 PASS (OK RAW=0000)
+[   11.070]: [I][i2c_eeprom]: FIFO4 len=7 TX=2 RX=7 XDR=1 RRDY=1 RDR=1 match=1 PASS (OK RAW=0000)
+[   11.073]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x54, first 16 bytes
+[   11.074]: [I][i2c_eeprom]: 0000  41 61 EE 62 43 63 44 64 45 65 46 66 47 67 48 68
+[   11.075]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x55: no ACK
+[   11.076]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x56: no ACK
+[   11.077]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x57: no ACK
+[   11.078]: [I][i2c_eeprom]: Board EEPROM: PASS on 400 kHz
 ```
 
 **Без cape**
 
 ```text
-[    0.030]: [I][i2c_eeprom]: Board EEPROM: PASS on 100 kHz
-[    1.044]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x54: no ACK
-[    1.045]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x55: no ACK
-[    1.046]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x56: no ACK
-[    1.047]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x57: no ACK
-[    1.048]: [I][i2c_eeprom]: Board EEPROM: PASS on 400 kHz
+[    0.001]: [I][i2c_eeprom]: BeagleBone Black I2C IRQ example in DDR, 100 kHz
+[    0.002]: [I][i2c_eeprom]: Forced I2C0 RX FIFO underflow on addr 0x50
+[    0.004]: [I][i2c_eeprom]: I2C0 RX underflow: PASS (ACCESS_ERROR, IRQ_RAW=018C)
+[    0.016]: [I][i2c_eeprom]: EEPROM IRQ bytes: TX=2 RX=64 signature=OK events=0018 PASS
+[    0.018]: [I][i2c_eeprom]: I2C0 EEPROM read after fault demo: PASS
+[    0.032]: [I][i2c_eeprom]: FIFO4 len=64 TX=2 RX=64 XDR=1 RRDY=1 RDR=0 match=1 PASS (OK RAW=0000)
+[    0.035]: [I][i2c_eeprom]: FIFO4 len=7 TX=2 RX=7 XDR=1 RRDY=1 RDR=1 match=1 PASS (OK RAW=0000)
+[    0.036]: [I][i2c_eeprom]: I2C2 AL forced IRQ: PASS (raised=7FFF RAW=63FF masked=0001)
+[    0.038]: [I][i2c_eeprom]: I2C2 NACK self-test on addr 0x57
+[    0.039]: [I][i2c_eeprom]: I2C2 NACK: PASS (IRQ_RAW=0106)
+[    0.040]: [I][i2c_eeprom]: I2C2 external AL: arm injector now (10 s)
+[   10.041]: [W][i2c_eeprom]: I2C2 external AL: NOT OBSERVED
+[   10.042]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x54: no ACK
+[   10.043]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x55: no ACK
+[   10.044]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x56: no ACK
+[   10.045]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x57: no ACK
+[   10.046]: [I][i2c_eeprom]: Board EEPROM: PASS on 100 kHz
+[   11.047]: [I][i2c_eeprom]: BeagleBone Black I2C IRQ example in DDR, 400 kHz
+[   11.056]: [I][i2c_eeprom]: EEPROM IRQ bytes: TX=2 RX=64 signature=OK events=0018 PASS
+[   11.064]: [I][i2c_eeprom]: FIFO4 len=64 TX=2 RX=64 XDR=1 RRDY=1 RDR=0 match=1 PASS (OK RAW=0000)
+[   11.066]: [I][i2c_eeprom]: FIFO4 len=7 TX=2 RX=7 XDR=1 RRDY=1 RDR=1 match=1 PASS (OK RAW=0000)
+[   11.068]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x54: no ACK
+[   11.069]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x55: no ACK
+[   11.070]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x56: no ACK
+[   11.071]: [I][i2c_eeprom]: I2C2 cape EEPROM @0x57: no ACK
+[   11.072]: [I][i2c_eeprom]: Board EEPROM: PASS on 400 kHz
 ```
 
 ### Ошибка TX FIFO на 400 кГц

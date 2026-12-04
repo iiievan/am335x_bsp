@@ -134,6 +134,36 @@ namespace
         assert(r.fifo_events == events);
     }
 
+    void test_repeated_rdr(Master& bus, AM335x_I2C_Type& regs)
+    {
+        uint8_t data[8]{};
+        data[7] = 0xCC;
+        assert(bus.start(0x50, nullptr, 0, data, 7, 0) == Status::Pending);
+        set_counts(regs, 0, 4);
+        regs.I2C_DATA.reg = 0xAA;
+        interrupt(regs, irq::RRDY);
+        set_counts(regs, 0, 3);
+        regs.I2C_DATA.reg = 0x55;
+        interrupt(regs, irq::RDR);
+        assert(bus.poll(1).status == Status::Pending);
+
+        // After STOP, AM335x can present RDR again when RXSTAT is already zero.
+        set_counts(regs, 0, 0);
+        complete_stop(regs);
+        constexpr uint32_t raw = irq::RDR | irq::BF | irq::ARDY;
+        static_assert(raw == 0x2104);
+        regs.I2C_IRQSTATUS_RAW.reg = raw;
+        regs.I2C_IRQSTATUS.reg = raw & regs.I2C_IRQENABLE_SET.reg;
+        handler(nullptr);
+
+        const auto result = bus.poll(2);
+        assert(result.status == Status::Ok && result.rx_bytes == 7);
+        assert(result.fifo_events == (irq::RRDY | irq::RDR));
+        for (unsigned i = 0; i < 7; ++i)
+            assert(data[i] == (i < 4 ? 0xAA : 0x55));
+        assert(data[7] == 0xCC);
+    }
+
 }
 
 namespace HAL::INTC
@@ -248,6 +278,7 @@ int main()
                 test_fifo(master, regs, threshold, 0, 7, false);
             }
         }
+        test_repeated_rdr(master, regs);
         uint8_t guard[3]{0x11, 0x22, 0x33};
         assert(master.start(0x50, nullptr, 0, guard + 1, 1, 0) == Status::Pending);
         set_counts(regs, 0, 2);
@@ -260,5 +291,5 @@ int main()
     }
 
     munmap(mapping, page_length);
-    std::puts("PASS: 0x1410 refill, 0x1404 completion, NACK priority, XUDF and AERR recovery; AL and FIFO thresholds 2..4");
+    std::puts("PASS: 0x1410 refill, 0x1404 completion, NACK priority, XUDF and AERR recovery; AL, FIFO thresholds 2..4, and repeated RDR after the final byte");
 }

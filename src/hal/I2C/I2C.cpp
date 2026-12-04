@@ -269,7 +269,7 @@ namespace HAL::I2C
         {
             const auto event = (flags & irq::RDR) ? irq::RDR : irq::RRDY;
             const unsigned count = event == irq::RDR ? regs.I2C_BUFSTAT.b.RXSTAT : m_threshold;
-            if (count == 0 || count > m_rx_remaining)
+            if (count > m_rx_remaining)
             {
                 m_result.irq_status = regs.I2C_IRQSTATUS_RAW.reg;
                 finish_phase(Status::ReceiveOverrun, Phase::Recover);
@@ -278,11 +278,16 @@ namespace HAL::I2C
             // TRM table 21-12: acknowledge draining before accessing DATA.
             if (event == irq::RDR)
                 regs.I2C_IRQSTATUS.reg = flags & (irq::RRDY | irq::RDR);
-            for (unsigned i = 0; i < count; ++i)
-                *m_rx++ = static_cast<uint8_t>(regs.I2C_DATA.reg);
-            m_rx_remaining -= count;
-            m_result.rx_bytes += count;
-            m_result.fifo_events |= event;
+            // RDR can remain pending after its last bytes have been read.
+            // Acknowledge an empty tail and allow ARDY to complete the request.
+            if (count != 0)
+            {
+                for (unsigned i = 0; i < count; ++i)
+                    *m_rx++ = static_cast<uint8_t>(regs.I2C_DATA.reg);
+                m_rx_remaining -= count;
+                m_result.rx_bytes += count;
+                m_result.fifo_events |= event;
+            }
             if (event == irq::RRDY)
                 regs.I2C_IRQSTATUS.reg = event;
         }

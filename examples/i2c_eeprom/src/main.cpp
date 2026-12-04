@@ -255,8 +255,8 @@ namespace
         regs.I2C_IRQSTATUS.reg = irq::AL;
     }
 
-    // Verify the physical IRQ route while the master is idle. No START is issued.
-    void test_forced_al() noexcept
+    // Return true once SSB was used and the controller needs reinitializing.
+    bool test_forced_al() noexcept
     {
         using namespace REGS::I2C;
         constexpr auto line = REGS::INTC::I2C2INT;
@@ -264,7 +264,7 @@ namespace
         if (regs.I2C_IRQSTATUS_RAW.b.BB || !regs.I2C_SYSTEST.b.SCL_I_FUNC || !regs.I2C_SYSTEST.b.SDA_I_FUNC)
         {
             LOG_W(tag, "I2C2 AL forced IRQ: SKIP (bus busy)");
-            return;
+            return false;
         }
         HAL::INTC::mask_interrupt(line);
         const auto saved_handler = HAL::INTC::interrupt_vectors[line];
@@ -295,6 +295,7 @@ namespace
         const bool ok = (raised & irq::AL) && forced_al_masked == irq::AL && (forced_al_raw & irq::AL);
         LOG_I(tag, "I2C2 AL forced IRQ: %s (raised=%04X RAW=%04X masked=%04X)",
               ok ? "PASS" : "FAIL", unsigned(raised), unsigned(forced_al_raw), unsigned(forced_al_masked));
+        return true;
     }
 
 #if AM335X_I2C_EEPROM_EXTERNAL_AL
@@ -384,14 +385,18 @@ namespace
         }
 
         Master cape{REGS::I2C::AM335x_I2C_2_BASE};
-        const auto cape_status = cape.init(speed);
+        auto cape_status = cape.init(speed);
+        if (cape_status == Status::Ok && fault_demo && test_forced_al())
+        {
+            // SSB can set ROVR/XUDF on AM335x. W1C does not clear those flags.
+            cape_status = cape.init(speed);
+            if (cape_status != Status::Ok)
+                LOG_E(tag, "I2C2 reset after SSB: %s", HAL::I2C::status_name(cape_status));
+        }
         if (cape_status == Status::Ok)
         {
             if (fault_demo)
-            {
-                test_forced_al();
                 test_nack(cape);
-            }
 #if AM335X_I2C_EEPROM_EXTERNAL_AL
             if (speed == Speed::Standard)
                 test_external_al(cape);
