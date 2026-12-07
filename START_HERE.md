@@ -42,11 +42,13 @@ cmake --build cmake_build_release --target am335x_hdmi_bars
   `MLO`, затем `APP.BIN` в корень подготовленного FAT32-раздела.
   AM335x запускает MLO в SRAM, а MLO загружает приложение в DDR
   по адресу `0x80000000`.
-- **microSD с Ozone.** Собери RelWithDebInfo и возьми **оба** файла для карты
-  из `cmake_build_relwithdebinfo/hdmi_bars/`. После загрузки платы открой
-  `examples/hdmi_bars/ozone/am335x_hdmi_bars_sd_attach.jdebug` и выбери
-  **Attach & Halt Program**. Ozone использует ELF с символами из той же
-  сборки и не загружает его в DDR заново.
+- **Отладка после загрузки с microSD.** Собери RelWithDebInfo, скопируй
+  `MLO` и `APP.BIN` из этой сборки на карту и загрузи плату.
+  Для подключения к запущенной прошивке используй OpenOCD и ELF из той же
+  папки. [Памятка по OpenOCD и GDB](OPENOCD_GDB.md).
+- **RelWithDebInfo через JTAG.** Открой
+  [проект Ozone](examples/hdmi_bars/ozone/am335x_hdmi_bars_relwithdebinfo.jdebug)
+  и выбери **Download & Reset** для загрузки оптимизированного ELF с символами.
 
 При обновлении проекта замени также `CMakeUserPresets.json`. В нём
 раньше были отдельные пресеты SD и DDR Lab. Новые конфигурации используют

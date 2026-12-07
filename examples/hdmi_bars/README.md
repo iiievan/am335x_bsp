@@ -33,7 +33,7 @@ P8.27–P8.46. Этот диапазон свободен в проверенн�
 
 | Запуск | Конфигурация | Каталог |
 |---|---|---|
-| Ozone + J-Link | AM335x Debug | `cmake_build_debug/hdmi_bars/` |
+| Ozone + J-Link | AM335x Debug или RelWithDebInfo | `cmake_build_debug/hdmi_bars/` или `cmake_build_relwithdebinfo/hdmi_bars/` |
 | microSD | AM335x Release | `cmake_build_release/hdmi_bars/` |
 | microSD с отладкой | AM335x RelWithDebInfo | `cmake_build_relwithdebinfo/hdmi_bars/` |
 
@@ -49,7 +49,9 @@ P8.27–P8.46. Этот диапазон свободен в проверенн�
 
 ### Запуск через JTAG
 
-Собери Debug и открой [проект Ozone](ozone/am335x_hdmi_bars.jdebug).
+Собери нужную конфигурацию и открой соответствующий проект Ozone
+([Debug](ozone/am335x_hdmi_bars.jdebug) или
+[RelWithDebInfo](ozone/am335x_hdmi_bars_relwithdebinfo.jdebug)).
 Выбери **Download & Reset**, открой **RTT Terminal** и продолжи выполнение. Проект вызывает
 `tools/AM335x_DDR_Init.jlinkscript` и читает канал RTT 0 из OCMC.
 Для другого J-Link поправь номер в `Project.SetHostIF`.
@@ -57,11 +59,9 @@ P8.27–P8.46. Этот диапазон свободен в проверенн�
 ### Запуск с microSD
 
 [Подготовь карту и скопируй MLO и APP.BIN из одной сборки](../../tools/START_HERE.md).
-Для подключения к уже запущенной прошивке с символами собери RelWithDebInfo
-и загрузи с карты пару файлов из этой сборки. Открой
-[проект Ozone для подключения](ozone/am335x_hdmi_bars_sd_attach.jdebug),
-выбери **Attach & Halt Program** и продолжи выполнение. Проект использует
-ELF той же сборки и сохраняет состояние DDR.
+Для подключения к запущенной прошивке собери RelWithDebInfo и используй ELF
+той же сборки. Запусти `openocd_attach.cmd hdmi_bars` или
+`./openocd_attach.sh hdmi_bars`. [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
 
 Для UART0 подключи USB–TTL с уровнями **3,3 В** к J1 BBB.
 Для чтения лога достаточно GND (J1.1) и RX адаптера к TX платы (J1.5).

@@ -1,6 +1,6 @@
 # Ozone project settings
 
-Every `examples/*/ozone/*.jdebug` file starts with the same three user options:
+Most `examples/*/ozone/*.jdebug` files provide these user options:
 
 ```c
 OZONE_RTT_ENABLED = 1;
@@ -24,3 +24,8 @@ CoreSight background-memory AP does not add hardware support to Cortex-A8.
 The Debug and RelWithDebInfo projects differ only in the ELF path and log file
 names. FreeRTOS additionally loads `FreeRTOSPlugin_CA9`; DDR applications use
 `tools/AM335x_DDR_Init.jlinkscript`.
+
+Both profiles use **Download & Reset**. With `Project.SetHostIF("USB", "0")`,
+Ozone selects the only connected J-Link. Enter its serial number instead of
+`0` when you need to select a probe explicitly. To attach to firmware after
+microSD boot, see the [OpenOCD and GDB quick reference](../OPENOCD_GDB.md).

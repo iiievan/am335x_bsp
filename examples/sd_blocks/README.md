@@ -32,6 +32,12 @@
 [Порядок копирования MLO и APP.BIN и запуска платы](../../tools/START_HERE.md#как-записать-прошивку).
 Результаты теста выводятся через RTT.
 
+Для прямой загрузки оптимизированного ELF с символами есть
+[проект Ozone RelWithDebInfo](ozone/am335x_sd_blocks_relwithdebinfo.jdebug).
+Для подключения после загрузки с карты используй
+`openocd_attach.cmd sd_blocks` или `./openocd_attach.sh sd_blocks`.
+[Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+
 ## Что проверяется
 
 1. Инициализация карты. Пример выводит тип, имя из CID, адрес RCA и ёмкость.

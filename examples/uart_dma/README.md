@@ -48,6 +48,12 @@ EDMA 27 (RX) и возвращает их через канал 26 (TX). Ход 
 
 ![Успешная проверка UART0 в PuTTY](pictures/PuTTY_out.jpg)
 
+Для оптимизированной сборки с символами выбери
+[проект Ozone RelWithDebInfo](ozone/am335x_uart_dma_relwithdebinfo.jdebug).
+После запуска этой сборки с microSD подключайся через
+`openocd_attach.cmd uart_dma` или `./openocd_attach.sh uart_dma`.
+[Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+
 ## Что происходит в драйвере
 
 Пример вызывает `init_dma()`, `read()` и `write()` на объекте UART0.

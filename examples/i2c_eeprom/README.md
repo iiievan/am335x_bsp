@@ -41,10 +41,11 @@ Fast-mode Plus (1 МГц) и High-speed mode (3,4 МГц) выходят за п
   Скрипт J-Link подготовит DDR, Ozone загрузит туда ELF.
 - **Release.** [Подготовь карту и скопируй MLO и APP.BIN из одной сборки](../../tools/START_HERE.md).
   После запуска плата непрерывно чередует две скорости. Лог доступен по RTT.
-- **RelWithDebInfo.** Запиши пару файлов из этой сборки и загрузи плату с microSD.
-  Открой [проект для подключения к запущенной плате](ozone/am335x_i2c_eeprom_sd_attach.jdebug),
-  выбери **Attach & Halt Program** и продолжи выполнение. Проект открывает ELF
-  с символами той же сборки и сохраняет состояние DDR.
+- **RelWithDebInfo.** Для прямой загрузки ELF по JTAG открой
+  [проект Ozone](ozone/am335x_i2c_eeprom_relwithdebinfo.jdebug) и выбери
+  **Download & Reset**. Для подключения после загрузки с microSD запусти
+  `openocd_attach.cmd i2c_eeprom` или `./openocd_attach.sh i2c_eeprom`.
+  [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
 
 Если используешь другой J-Link, укажи его серийный номер в `Project.SetHostIF`
 нужного проекта Ozone. Для отладки с исходниками собери ELF из своей копии BSP.

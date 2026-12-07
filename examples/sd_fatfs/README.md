@@ -31,6 +31,12 @@ FatFs R0.16 в `thirdparty/ff16/source/`. Если в этом каталоге 
 [Порядок копирования MLO и APP.BIN и запуска платы](../../tools/START_HERE.md#как-записать-прошивку).
 Результаты теста выводятся через RTT.
 
+Для прямой загрузки оптимизированного ELF с символами есть
+[проект Ozone RelWithDebInfo](ozone/am335x_sd_fatfs_relwithdebinfo.jdebug).
+Для подключения после загрузки с карты используй
+`openocd_attach.cmd sd_fatfs` или `./openocd_attach.sh sd_fatfs`.
+[Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+
 ## Что проверяется
 
 Пример печатает записи MBR и монтирует оба раздела по очереди. Для каждого

@@ -50,75 +50,19 @@ CMake выбирает канал вывода автоматически. На 
   С настройками BSP по умолчанию в этом же терминале виден и лог MLO.
   [Распиновка J1](https://docs.beagleboard.org/boards/beaglebone/black/ch07.html#serial-header) ·
   [Подготовка microSD](../../tools/START_HERE.md).
-- **RelWithDebInfo через JTAG.** Можно использовать тот же проект Ozone,
-  что и для Debug. В копии проекта укажи в `File.Open`
-  `../../../cmake_build_relwithdebinfo/edma_test/am335x_edma_test.elf`.
-  Если проект задаёт путь к ELF также внутри `TargetDownload`, обнови оба
-  пути. Запускай через **Download & Reset**. Так можно поставить точку
-  останова на `main` до начала тестов и прочитать весь лог в RTT.
+- **RelWithDebInfo через JTAG.** Открой
+  [проект Ozone](ozone/am335x_edma_test_relwithdebinfo.jdebug) и выбери
+  **Download & Reset**. Так можно остановиться на `main` до начала тестов
+  и прочитать весь лог в RTT.
 - **RelWithDebInfo с microSD.** Скопируй `MLO` и `APP.BIN` из
-  `cmake_build_relwithdebinfo/edma_test/` в корень раздела BOOT. MLO пишет в
-  UART0 до строки `APP.BIN CRC OK; starting application at 0x80000000`.
-  Дальше приложение пишет в RTT. Для просмотра текущего состояния через
-  тот же J-Link смотри [подключение после загрузки с microSD](#подключение-после-загрузки-с-microsd).
+  `cmake_build_relwithdebinfo/edma_test/` в корень раздела BOOT. После
+  `APP.BIN CRC OK` в UART0 запусти `openocd_attach.cmd edma_test` или
+  `./openocd_attach.sh edma_test`. На BBB проверены остановка после прогона
+  и повторный вход в `main` через GDB. [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
 
 При 115200 бод в режиме 8N1 UART передаёт около 11,5 кБ/с. Приведённый ниже
 прогон занимает по линии около 0,3 с. Время вывода диагностических дампов
 зависит от их объёма.
-
-## Подключение после загрузки с microSD
-
-На проверенной связке Ozone 3.38g и J-Link при прямом **Attach & Halt**
-для AM3359 сброс произошёл внутри `InitTarget()`. Адрес
-`PC=0x000233C0` находится во встроенном Boot ROM AM335x. Сброс из меню
-Ozone повторно запускает процедуру сброса контроллера.
-[Карта ROM и SRAM AM335x](https://e2echina.ti.com/cfs-file/__key/telligent-evolution-components-attachments/13-121-00-00-00-01-20-77/Sitara-AM335x-Bootload_8476416D0B7A06529067_-.pdf).
-
-Для проверки подключения без сброса подготовлена
-[конфигурация OpenOCD](openocd/sd_attach.cfg). Загрузка конфигурации
-проверена в OpenOCD 0.10.0 и 0.12.0. На плате подключение ещё предстоит
-проверить. Если в Windows установлено несколько сборок, команда
-`type -a openocd` в Git Bash покажет, какая запускается. При необходимости
-можно распаковать xPack OpenOCD 0.12 и вызывать его `bin/openocd.exe`
-по полному пути. [Установка xPack OpenOCD](https://xpack.github.io/dev-tools/openocd/install/).
-
-1. Заверши сеанс прямого подключения Ozone, чтобы освободить J-Link.
-   Загрузись с microSD и дождись сообщения `APP.BIN CRC OK`.
-2. Из корня BSP запусти OpenOCD с конфигурацией. Он должен остановить
-   Cortex-A8 в текущей точке. Возьми номер GDB-порта из строки для
-   `am335x.cpu` в выводе OpenOCD. С 0.12.0 это 3333. В 0.10.0 со
-   штатным `am335x.cfg` это 3334, а 3333 принадлежит Cortex-M3.
-
-   ```text
-   openocd -f examples/edma_test/openocd/sd_attach.cfg
-   ```
-
-3. Во втором терминале открой ELF из **той же сборки**, что и `APP.BIN` на карте.
-
-   ```text
-   arm-none-eabi-gdb cmake_build_relwithdebinfo/edma_test/am335x_edma_test.elf
-   ```
-
-   ```gdb
-   target remote 127.0.0.1:3333
-   info registers pc
-   info line *$pc
-   ```
-
-   В примере указан порт 3333. Для 0.10.0 со штатной конфигурацией
-   используй `target remote 127.0.0.1:3334`.
-
-   Ожидается PC внутри кода приложения в DDR, начиная с `0x80000000`.
-   При подключении после завершения тестов обычное место останова — цикл
-   ожидания `wfi` в конце `main`. Для этого сеанса достаточно команд
-   подключения и чтения состояния. `load` перепишет образ, а `monitor reset`
-   запустит сброс.
-
-В Ozone начиная с 3.40 появился режим **Host Interface → GDB Server**.
-Он позволяет попробовать подключиться к GDB-порту Cortex-A8 на
-`127.0.0.1` с ELF из RelWithDebInfo и режимом **Attach & Halt**.
-Для первичной проверки адреса PC достаточно GDB из инструкции выше.
-[Руководство Ozone UM08025](https://www.segger.com/downloads/jlink/UM08025).
 
 ## Что проверяется
 

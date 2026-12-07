@@ -1,7 +1,7 @@
 void OnProjectLoad(void)
 {
   Project.SetDevice("AM3359");
-  Project.SetHostIF("USB", "941000024");
+  Project.SetHostIF("USB", "0");
   Project.SetTargetIF("JTAG");
   Project.SetTIFSpeed("4 MHz");
   Project.SetJLinkScript("../../../tools/AM335x_DDR_Init.jlinkscript");
@@ -17,6 +17,7 @@ void OnProjectLoad(void)
   Project.AddSvdFile("Cortex-A8.svd");
   Project.AddSvdFile("../../../tools/AM335x.svd");
   File.Open("../../../cmake_build_debug/i2c_eeprom/am335x_i2c_eeprom.elf");
+  Debug.SetConnectMode(CM_DOWNLOAD_RESET);
   Debug.SetResetMode(RM_RESET_HALT);
   Project.SetRTT(0);
 }

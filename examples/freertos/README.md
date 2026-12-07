@@ -25,11 +25,9 @@ Build Preset **[Default]**. [Общая инструкция по сборке](
 - **RelWithDebInfo.** Эту пару файлов можно загрузить с карты тем же способом.
   Для загрузки оптимизированного ELF **через JTAG** есть
   [проект Ozone RelWithDebInfo](ozone/am335x_freertos_relwithdebinfo.jdebug)
-  с **Download & Reset**. Для отладки уже запущенной с карты прошивки нужен
-  проект подключения к работающей плате с ELF из той же сборки и режимом
-  **Attach & Halt Program**. За основу можно взять
-  [профиль I²C для microSD](../i2c_eeprom/ozone/am335x_i2c_eeprom_sd_attach.jdebug),
-  сохранив его настройки подключения и заменив путь в `File.Open`.
+  с **Download & Reset**. После загрузки с microSD подключайся к запущенному
+  приложению через `openocd_attach.cmd freertos` или
+  `./openocd_attach.sh freertos`. [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
 
 При другом J-Link обнови серийный номер в `Project.SetHostIF`. Для RTT
 используется канал 0. Для чтения UART0 достаточно USB–TTL **3,3 В**,

@@ -32,8 +32,16 @@ in the MBR is not aligned to a 32-bit word.
   symbols and without starting an app from microSD.
 - **RelWithDebInfo** and `ozone/am335x_boot_relwithdebinfo.jdebug` debug the
   optimized SD bootloader itself in SRAM.
-- Build `am335x_ddr_lab` in **RelWithDebInfo** and open
-  `ozone/am335x_ddr_lab.jdebug` for the destructive DDR calibration
-  test in SRAM. This target emits only its RTT-enabled ELF.
+- Build `am335x_ddr_lab` in **Debug** or **RelWithDebInfo** for the
+  destructive DDR calibration test in SRAM. Open the matching Ozone project
+  ([Debug](ozone/am335x_ddr_lab_debug.jdebug) or
+  [RelWithDebInfo](ozone/am335x_ddr_lab.jdebug)). This target emits only its
+  RTT-enabled ELF.
+
+To attach to the core, run `openocd_attach.cmd bootloader` or
+`./openocd_attach.sh bootloader`. Use the bootloader ELF while MLO is still
+executing in SRAM or the application ELF after the jump to DDR.
+Use the argument `ddr_lab` to attach to a running DDR Lab session.
+[OpenOCD and GDB quick reference](../../OPENOCD_GDB.md).
 
 ![BBB connections](./pictures/connections.jpg)

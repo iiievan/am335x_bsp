@@ -45,12 +45,12 @@ tio -b 115200 -m OCRNL,ODELBS /dev/ttyUSB0
   в `Project.SetHostIF`. Открой **RTT Terminal** для лога и продолжи выполнение.
   Команды вводятся в терминале UART0.
 - **Release / RelWithDebInfo.** [Подготовь карту и скопируй MLO и APP.BIN из одной сборки](../../tools/START_HERE.md).
-  Для отладки уже работающего приложения с карты укажи ELF из
-  `cmake_build_relwithdebinfo/uart_cli/` в отдельном проекте Ozone.
-  За основу можно взять
-  [профиль I²C для microSD](../i2c_eeprom/ozone/am335x_i2c_eeprom_sd_attach.jdebug),
-  заменить путь в `File.Open` и выбрать **Attach & Halt Program**.
-  При таком подключении DDR уже подготовлена загрузчиком.
+  Для подключения после запуска с microSD используй ELF из RelWithDebInfo
+  и команду `openocd_attach.cmd uart_cli` или `./openocd_attach.sh uart_cli`.
+  [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+- **RelWithDebInfo через JTAG.** Открой
+  [проект Ozone](ozone/am335x_uart_cli_relwithdebinfo.jdebug) и выбери
+  **Download & Reset**.
 
 После запуска появится `AM335x UART CLI` и приглашение `uart>`.
 Если подключил терминал позже, нажми Enter, чтобы увидеть приглашение.

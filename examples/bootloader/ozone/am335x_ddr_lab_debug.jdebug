@@ -1,0 +1,52 @@
+// Download the ELF into on-chip SRAM. The target runs its own DDR init.
+void OnProjectLoad(void)
+{
+  Project.SetDevice("AM3359");
+  Project.SetHostIF("USB", "0");
+  Project.SetTargetIF("JTAG");
+  Project.SetTIFSpeed("4 MHz");
+
+  Edit.SysVar("PERIPHERAL_UPDATE_INTERVAL", 0);
+  Edit.SysVar("PERIPHERAL_UPDATE_ON_HALT", 0);
+  Edit.SysVar(VAR_STARTUP_COMPLETION_POINT, "main");
+  Project.AddRTTSearchRange(0x40300000, 0x0000FC00);
+
+  Project.AddSvdFile("Cortex-A8.svd");
+  Project.AddSvdFile("../../../tools/AM335x.svd");
+  File.Open("../../../cmake_build_debug/bootloader/am335x_ddr_lab.elf");
+  Debug.SetConnectMode(CM_DOWNLOAD_RESET);
+  Debug.SetResetMode(RM_RESET_HALT);
+  Project.SetRTT(0);
+}
+
+void SetSramEntry(void)
+{
+  // ARM state, Supervisor mode, interrupts masked. Entry sets all banked SPs.
+  Target.SetReg("CPSR", 0xD3);
+  Target.SetReg("PC", Elf.GetEntryPointPC());
+}
+
+void AfterTargetDownload(void)
+{
+  SetSramEntry();
+}
+
+void AfterTargetReset(void)
+{
+  SetSramEntry();
+}
+
+void BeforeTargetReset(void)
+{
+  Project.SetRTT(0);
+}
+
+void OnStartupComplete(void)
+{
+  Project.SetRTT(1);
+}
+
+void BeforeTargetDisconnect(void)
+{
+  Project.SetRTT(0);
+}

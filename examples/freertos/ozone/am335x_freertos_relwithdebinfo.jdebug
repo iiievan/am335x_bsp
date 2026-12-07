@@ -54,7 +54,7 @@ void OnProjectLoad (void)
   Edit.SysVar("CORESIGHT_CORE_RESET_ON_CONNECT", 0);     // Не сбрасывать CoreSight
 
   Project.SetDevice ("AM3359");
-  Project.SetHostIF ("USB", "941000024");
+  Project.SetHostIF ("USB", "0");
   Project.SetTargetIF ("JTAG");
   Project.SetTIFSpeed ("12 MHz");
 
@@ -69,6 +69,7 @@ void OnProjectLoad (void)
   File.Open("../../../cmake_build_relwithdebinfo/freertos/am335x_freertos.elf");
   SetRtt(0);
 
+  Debug.SetConnectMode(CM_DOWNLOAD_RESET);
   Debug.SetResetMode(RM_RESET_HALT);
 }
 
