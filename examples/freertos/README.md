@@ -78,3 +78,131 @@ DDR и периферии, включает кэши и готовит логи�
 остановки. Логгер владеет каналами на всё время работы приложения.
 Не вызывай логгер из его обработчика вывода. Прямой вывод через UART0
 или `printf` из других задач не сериализуется этим мьютексом.
+
+## Результаты
+### Release с microSD через UART0
+
+В режиме 115200 бод, 8N1 на J1 видны сообщения загрузчика `MLO` и приложения
+`APP.BIN` в одном сеансе терминала. Пробелы и переносы, появившиеся при
+копировании из терминала, приведены к обычному виду.
+
+```text
+bootloader started...
+UART0 initialized...
+[    0.048]:    [I][brd_ini]:   DDR initialization successful!
+[    0.054]:    [I][main]:      Board initialization succeeded
+[    0.059]:    [I][LOG_TEST]:  Outputs RTT=0 UART=1; record 1/2
+[    0.075]:    [I][LOG_TEST]:  Outputs RTT=0 UART=1; record 2/2
+[    0.081]:    [I][sd_boot]:   Mounting microSD on MMC0
+[    0.093]:    [I][sd_disk]:   card: SD 2.0 standard capacity 'SD16G', 3903488 blocks (1906 MiB), 1-bit bus, clock limit 12000000 Hz
+[    0.105]:    [I][sd_disk]:   read begin: LBA 0, blocks 1
+[    0.112]:    [I][sd_disk]:   read OK: LBA 0
+[    0.116]:    [I][sd_disk]:   read begin: LBA 2048, blocks 1
+[    0.123]:    [I][sd_disk]:   read OK: LBA 2048
+[    0.127]:    [I][sd_boot]:   FAT mounted; opening 0:/APP.BIN
+[    0.133]:    [I][sd_disk]:   read begin: LBA 10240, blocks 1
+[    0.139]:    [I][sd_disk]:   read OK: LBA 10240
+[    0.144]:    [I][sd_disk]:   read begin: LBA 10252, blocks 1
+[    0.150]:    [I][sd_disk]:   read OK: LBA 10252
+[    0.155]:    [I][sd_boot]:   Loading APP.BIN: 48136 bytes to 0x80000000
+[    0.371]:    [I][sd_boot]:   APP.BIN CRC OK; starting application at 0x80000000
+[    0.000]:    [I][brd_ini]:   Logging ready: RTT=1 UART=1
+[    0.000]:    [I][main]:      Board initialization done!
+[    0.000]:    [I][PERF]:      === Running Memory Performance Benchmark ===
+[    0.002]:    [I][PERF]:      Memcpy 1MB Result:
+[    0.003]:    [I][PERF]:        Elapsed CPU Cycles/ms : 6401695/19
+[    0.004]:    [I][PERF]:        Calculated Speed   : 52 MB/s (at 333 MHz)
+[    0.005]:    [I][PERF]:        L1 D-Cache Refills : 16386
+[    0.006]:    [I][PERF]:        L2 Cache Refills   : 81924
+[    0.007]:    [I][PERF]:      ===========================================
+[    0.008]:    [I][EDMA_EXEC]: Prof: 287 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 1
+[    0.009]:    [I][LED0]:      USR0.LED toggle!
+[    0.010]:    [I][LED1]:      USR1.LED toggle!
+[    0.761]:    [I][LED1]:      USR1.LED toggle!
+[    1.009]:    [I][EDMA_EXEC]: Prof: 44 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    1.260]:    [I][LED0]:      USR0.LED toggle!
+[    1.512]:    [I][LED1]:      USR1.LED toggle!
+[    2.010]:    [I][EDMA_EXEC]: Prof: 44 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    2.263]:    [I][LED1]:      USR1.LED toggle!
+[    2.511]:    [I][LED0]:      USR0.LED toggle!
+[    3.011]:    [I][EDMA_EXEC]: Prof: 44 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    3.014]:    [I][LED1]:      USR1.LED toggle!
+```
+
+### Debug через Ozone (RTT)
+
+В RTT видны ранние сообщения инициализации MMU, кэшей и PMU до готовности UART0.
+
+```text
+[    0.000]: [I][brd_ini]: === AM335x FreeRTOS application starting ===
+[    0.000]: [I][MMU]: === InitMem: MMU & Cache initialization ===
+[    0.000]: [I][MMU]: Initializing MMU page tables...
+[    0.000]: [I][MMU]: Mapping DDR: 0x80000000 - 0x88000000
+[    0.000]: [I][MMU]: Mapping OCMC: 0x40300000 - 0x40400000
+[    0.000]: [I][MMU]: Mapping Device: 0x44000000 - 0x80000000
+[    0.000]: [I][MMU]: MMU page tables initialized
+[    0.000]: [I][MMU]: Enabling MMU...
+[    0.000]: [I][MMU]: MMU enabled
+[    0.000]: [I][PERF]: Cortex-A8 PMU Hardware initialized
+[    0.000]: [I][MMU]: === InitMem complete ===
+[    0.000]: [I][MMU]: MMU: ON, I-Cache: ON, D-Cache: ON, Branch Pred: ON
+[    0.000]: [I][brd_ini]: Logging ready: RTT=1 UART=1
+[    0.000]: [I][main]: Board initialization done!
+[    0.000]: [I][PERF]: === Running Memory Performance Benchmark ===
+[    0.002]: [I][PERF]: Memcpy 1MB Result:
+[    0.003]: [I][PERF]:   Elapsed CPU Cycles/ms : 12159759/12
+[    0.004]: [I][PERF]:   Calculated Speed   : 82 MB/s (at 1000 MHz)
+[    0.005]: [I][PERF]:   L1 D-Cache Refills : 16385
+[    0.006]: [I][PERF]:   L2 Cache Refills   : 81928
+[    0.007]: [I][PERF]: ===========================================
+[    0.008]: [I][EDMA_EXEC]: Prof: 1767 cycles | 1 us | 0 ms | Evt0: 0 | Evt1: 5
+[    0.009]: [I][LED0]: USR0.LED toggle!
+[    0.010]: [I][LED1]: USR1.LED toggle!
+[    0.761]: [I][LED1]: USR1.LED toggle!
+[    1.009]: [I][EDMA_EXEC]: Prof: 169 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    1.260]: [I][LED0]: USR0.LED toggle!
+[    1.512]: [I][LED1]: USR1.LED toggle!
+[    2.010]: [I][EDMA_EXEC]: Prof: 169 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    2.263]: [I][LED1]: USR1.LED toggle!
+[    2.511]: [I][LED0]: USR0.LED toggle!
+[    3.011]: [I][EDMA_EXEC]: Prof: 169 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    3.014]: [I][LED1]: USR1.LED toggle!
+```
+
+### RelWithDebInfo через Ozone (RTT)
+
+```text
+[    0.000]: [I][brd_ini]: === AM335x FreeRTOS application starting ===
+[    0.000]: [I][MMU]: === InitMem: MMU & Cache initialization ===
+[    0.000]: [I][MMU]: Initializing MMU page tables...
+[    0.000]: [I][MMU]: Mapping DDR: 0x80000000 - 0x88000000
+[    0.000]: [I][MMU]: Mapping OCMC: 0x40300000 - 0x40400000
+[    0.000]: [I][MMU]: Mapping Device: 0x44000000 - 0x80000000
+[    0.000]: [I][MMU]: MMU page tables initialized
+[    0.000]: [I][MMU]: Enabling MMU...
+[    0.000]: [I][MMU]: MMU enabled
+[    0.000]: [I][PERF]: Cortex-A8 PMU Hardware initialized
+[    0.000]: [I][MMU]: === InitMem complete ===
+[    0.000]: [I][MMU]: MMU: ON, I-Cache: ON, D-Cache: ON, Branch Pred: ON
+[    0.000]: [I][brd_ini]: Logging ready: RTT=1 UART=1
+[    0.000]: [I][main]: Board initialization done!
+[    0.000]: [I][PERF]: === Running Memory Performance Benchmark ===
+[    0.002]: [I][PERF]: Memcpy 1MB Result:
+[    0.003]: [I][PERF]:   Elapsed CPU Cycles/ms : 12570262/12
+[    0.004]: [I][PERF]:   Calculated Speed   : 79 MB/s (at 1000 MHz)
+[    0.005]: [I][PERF]:   L1 D-Cache Refills : 16386
+[    0.006]: [I][PERF]:   L2 Cache Refills   : 81924
+[    0.007]: [I][PERF]: ===========================================
+[    0.008]: [I][EDMA_EXEC]: Prof: 651 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 1
+[    0.009]: [I][LED0]: USR0.LED toggle!
+[    0.010]: [I][LED1]: USR1.LED toggle!
+[    0.761]: [I][LED1]: USR1.LED toggle!
+[    1.009]: [I][EDMA_EXEC]: Prof: 44 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    1.260]: [I][LED0]: USR0.LED toggle!
+[    1.512]: [I][LED1]: USR1.LED toggle!
+[    2.010]: [I][EDMA_EXEC]: Prof: 44 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    2.263]: [I][LED1]: USR1.LED toggle!
+[    2.511]: [I][LED0]: USR0.LED toggle!
+[    3.011]: [I][EDMA_EXEC]: Prof: 44 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
+[    3.014]: [I][LED1]: USR1.LED toggle!
+```
