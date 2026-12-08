@@ -17,6 +17,7 @@ if(TARGET am335x::log_rtt)
     add_subdirectory(uart_cli)
     add_subdirectory(sd_blocks)
     add_subdirectory(i2c_eeprom)
+    add_subdirectory(usb1_device_info)
 
     # FatFs must be vendored under thirdparty/ff16. See sd_fatfs/README.md.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/ff16/source/ff.c")

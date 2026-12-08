@@ -14,7 +14,8 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "AM335X_BSP_BUILD_EXAMPLES": "ON"
+        "AM335X_BSP_BUILD_EXAMPLES": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
       }
     },
     {
@@ -25,7 +26,8 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "AM335X_BSP_BUILD_EXAMPLES": "ON"
+        "AM335X_BSP_BUILD_EXAMPLES": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
       }
     },
     {
@@ -36,8 +38,29 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "AM335X_BSP_BUILD_EXAMPLES": "ON"
+        "AM335X_BSP_BUILD_EXAMPLES": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
       }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "usb1-device-info-debug",
+      "displayName": "USB1 Device Info (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_usb1_device_info"]
+    },
+    {
+      "name": "usb1-device-info-release",
+      "displayName": "USB1 Device Info (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_usb1_device_info"]
+    },
+    {
+      "name": "usb1-device-info-relwithdebinfo",
+      "displayName": "USB1 Device Info (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_usb1_device_info"]
     }
   ]
 }

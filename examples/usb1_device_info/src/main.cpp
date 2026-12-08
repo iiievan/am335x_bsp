@@ -1,0 +1,515 @@
+#include "hal/INTC.hpp"
+#include "hal/sysTimer.hpp"
+#include "log/log.h"
+#include "regs/REGS.hpp"
+
+bool init_board() noexcept;
+
+namespace
+{
+    using namespace REGS::USB;
+    using namespace REGS::CONTROL_MODULE;
+    using namespace REGS::PRCM;
+
+    constexpr char tag[] = "usb1";
+    constexpr uint32_t connect_timeout_ms = 15'000;
+    constexpr uint32_t ep0_timeout_ms = 500;
+    constexpr uint8_t device_address = 1;
+    constexpr uint8_t device_descriptor_size = 18;
+    constexpr uint8_t device_descriptor_type = 1;
+
+    // USB1 wrapper interrupt banks. IRQSTAT0/1 acknowledge with a write of 1.
+    constexpr uint32_t irq_ep0 = BIT(0);
+    constexpr uint32_t irq_babble = BIT(2);
+    constexpr uint32_t irq_connect = BIT(4);
+    constexpr uint32_t irq_disconnect = BIT(5);
+    constexpr uint32_t irq_vbus_error = BIT(7);
+    constexpr uint32_t attach_events = irq_connect | irq_disconnect;
+    constexpr uint32_t bus_errors = irq_babble | irq_vbus_error;
+    constexpr uint32_t port_events = attach_events | bus_errors;
+    constexpr uint32_t irq0_sources = 0xFFFEFFFFu;
+    constexpr uint32_t irq1_sources = 0xFFFE03FFu;
+
+    // HOST_CSR0 uses write-zero-to-clear status and write-one command bits.
+    constexpr uint16_t rx_ready = BIT(0);
+    constexpr uint16_t tx_ready = BIT(1);
+    constexpr uint16_t rx_stall = BIT(2);
+    constexpr uint16_t setup_packet = BIT(3);
+    constexpr uint16_t ep0_error = BIT(4);
+    constexpr uint16_t request_packet = BIT(5);
+    constexpr uint16_t status_packet = BIT(6);
+    constexpr uint16_t nak_timeout = BIT(7);
+    constexpr uint16_t disable_ping = BIT(11);
+    constexpr uint16_t ep0_errors = rx_stall | ep0_error | nak_timeout;
+
+    enum class Speed : uint8_t { Unknown, High, Full, Low }; // MUSB TYPE0.SPEED encodings.
+    enum class Phase { Setup, DataIn, StatusIn, StatusOut };
+
+    struct Setup
+    {
+        uint8_t request_type;
+        uint8_t request;
+        uint16_t value;
+        uint16_t index;
+        uint16_t length;
+    };
+
+    uint32_t now_ms() noexcept
+    {
+        return static_cast<uint32_t>(HAL::TIMERS::sys_time.get_ms());
+    }
+
+    template <typename Condition>
+    bool wait_for(uint32_t timeout_ms, Condition condition) noexcept
+    {
+        const auto start = now_ms();
+        do
+        {
+            if (condition())
+                return true;
+        } while (now_ms() - start < timeout_ms);
+        return false;
+    }
+
+    void delay_ms(uint32_t duration_ms) noexcept
+    {
+        const auto start = now_ms();
+        while (now_ms() - start < duration_ms)
+            __asm__ volatile("nop");
+    }
+
+    const char* speed_name(Speed speed) noexcept
+    {
+        switch (speed)
+        {
+        case Speed::High: return "high-speed";
+        case Speed::Full: return "full-speed";
+        case Speed::Low: return "low-speed";
+        default: return "unknown speed";
+        }
+    }
+
+    const char* phase_name(Phase phase) noexcept
+    {
+        switch (phase)
+        {
+        case Phase::Setup: return "SETUP";
+        case Phase::DataIn: return "DATA IN";
+        case Phase::StatusIn: return "STATUS IN";
+        case Phase::StatusOut: return "STATUS OUT";
+        }
+        return "?";
+    }
+
+    const char* port_error(uint32_t events) noexcept
+    {
+        if (events & irq_vbus_error)
+            return "VBUS error";
+        if (events & irq_babble)
+            return "bus babble";
+        if (events & irq_disconnect)
+            return "device disconnected";
+        return nullptr;
+    }
+
+    class HostPort
+    {
+        AM335x_USB_WRAP_Type& wrapper = *AM335x_USB1_CTRL;
+        AM335x_MUSB_HOST_Type& core = *AM335x_USB1_CORE;
+
+        bool fail(const char* reason) const noexcept
+        {
+            LOG_E(tag, "%s (IRQ0=%08lX IRQ1=%08lX DEVCTL=%02X POWER=%02X "
+                  "DRVVBUS=%u CSR0=%04X)",
+                  reason, static_cast<unsigned long>(wrapper.IRQSTATRAW0.reg),
+                  static_cast<unsigned long>(wrapper.IRQSTATRAW1.reg),
+                  unsigned(core.DEVCTL.reg), unsigned(core.POWER.reg),
+                  unsigned(wrapper.STAT.b.DRVVBUS), unsigned(core.EP0.CSR0.reg));
+            return false;
+        }
+
+        bool phase_error(Phase phase, const char* reason) const noexcept
+        {
+            LOG_E(tag, "EP0 %s: %s", phase_name(phase), reason);
+            return fail("EP0 transfer failed");
+        }
+
+        bool stable_bus(uint32_t duration_ms) const noexcept
+        {
+            return !wait_for(duration_ms, [&] {
+                return (wrapper.IRQSTAT1.reg & (bus_errors | irq_disconnect)) != 0;
+            });
+        }
+
+        bool wait_attach() noexcept
+        {
+            bool attached = false;
+            bool failed = false;
+            uint32_t attached_at = 0;
+            const bool done = wait_for(connect_timeout_ms, [&] {
+                const uint32_t events = wrapper.IRQSTAT1.reg;
+                if (events & bus_errors)
+                {
+                    failed = true;
+                    return true;
+                }
+
+                const uint32_t changes = events & attach_events;
+                if (changes)
+                {
+                    wrapper.IRQSTAT1.reg = changes;
+                    // Both edges can be latched during cable bounce. Use the live line state then.
+                    MUSB_DEVCTL_reg_t device{};
+                    device.reg = core.DEVCTL.reg;
+                    attached = changes == irq_connect ||
+                        (changes == attach_events && (device.b.FSDEV || device.b.LSDEV));
+                    attached_at = now_ms();
+                }
+                return attached && now_ms() - attached_at >= 100;
+            });
+            if (failed)
+                return fail(port_error(wrapper.IRQSTAT1.reg));
+            return done || fail("USB1 attach timeout (15 s)");
+        }
+
+        bool wait_ep0(Phase phase, uint16_t command) noexcept
+        {
+            wrapper.IRQSTAT0.reg = irq_ep0;
+            core.EP0.CSR0.reg = static_cast<uint16_t>(command | ep0_errors);
+
+            uint32_t bus{};
+            const bool completed = wait_for(ep0_timeout_ms, [&] {
+                bus = wrapper.IRQSTAT1.reg & (bus_errors | irq_disconnect);
+                return bus || (core.EP0.CSR0.reg & ep0_errors) || (wrapper.IRQSTAT0.reg & irq_ep0);
+            });
+            // Read CSR0 after the wrapper event as well, in case it arrived after the first read.
+            const uint16_t csr = core.EP0.CSR0.reg;
+            if (const char* reason = port_error(bus | wrapper.IRQSTAT1.reg))
+                return phase_error(phase, reason);
+            if (csr & rx_stall)
+                return phase_error(phase, "STALL");
+            if (csr & ep0_error)
+                return phase_error(phase, "controller transaction error");
+            if (csr & nak_timeout)
+                return phase_error(phase, "NAK limit reached");
+            if (!completed)
+                return phase_error(phase, "500 ms timeout");
+
+            if ((phase == Phase::DataIn && !(csr & rx_ready)) ||
+                (phase == Phase::StatusIn && !(csr & rx_ready) && (csr & request_packet)) ||
+                ((phase == Phase::Setup || phase == Phase::StatusOut) && (csr & tx_ready)))
+                return phase_error(phase, "unexpected CSR0 state");
+            wrapper.IRQSTAT0.reg = irq_ep0;
+            return true;
+        }
+
+        bool send_setup(const Setup& setup) noexcept
+        {
+            // Write precisely eight bytes. The address of the FIFO port stays fixed.
+            const uint8_t packet[]{
+                setup.request_type, setup.request,
+                uint8_t(setup.value), uint8_t(setup.value >> 8),
+                uint8_t(setup.index), uint8_t(setup.index >> 8),
+                uint8_t(setup.length), uint8_t(setup.length >> 8)
+            };
+            for (auto byte : packet)
+                core.FIFO[0].reg8 = byte;
+            return wait_ep0(Phase::Setup, setup_packet | tx_ready);
+        }
+
+    public:
+        bool start() noexcept
+        {
+            HAL::INTC::mask_interrupt(REGS::INTC::USB1);
+            // The BSP bootloader and Ozone DDR script lock PER DPLL at 960 MHz.
+            // Keep its dedicated USB PHY output running throughout the probe.
+            auto& wkup = *AM335x_CM_WKUP;
+            CLKDCOLDO_DPLL_PER_reg_t phy_clock{};
+            phy_clock.reg = wkup.CLKDCOLDO_DPLL_PER.reg;
+            phy_clock.b.DPLL_CLKDCOLDO_PWDN = 0;
+            phy_clock.b.DPLL_CLKDCOLDO_GATE_CTRL = 1;
+            wkup.CLKDCOLDO_DPLL_PER.reg = phy_clock.reg;
+            if (!wait_for(100, [&] {
+                    return wkup.IDLEST_DPLL_PER.b.ST_DPLL_CLK &&
+                        wkup.CLKDCOLDO_DPLL_PER.b.ST_DPLL_CLKDCOLDO;
+                }))
+            {
+                LOG_E(tag, "USB PHY clock timeout (DPLL=%08lX CLKDCOLDO=%08lX)",
+                      static_cast<unsigned long>(wkup.IDLEST_DPLL_PER.reg),
+                      static_cast<unsigned long>(wkup.CLKDCOLDO_DPLL_PER.reg));
+                return false;
+            }
+            auto& clock = AM335x_CM_PER->USB0_CLKCTRL; // Shared USBSS clock.
+            clock.b.MODULEMODE = MODULEMODE_ENABLE;
+            if (!wait_for(100, [&] { return clock.b.IDLEST == IDLEST_FUNC; }))
+            {
+                LOG_E(tag, "USBSS clock timeout (CLKCTRL=%08lX)",
+                      static_cast<unsigned long>(clock.reg));
+                return false;
+            }
+
+            USBSS_SYSCONFIG_reg_t sysconfig{};
+            sysconfig.reg = AM335x_USBSS->SYSCONFIG.reg;
+            sysconfig.b.SOFT_RESET = 0;
+            sysconfig.b.IDLEMODE = 1; // No-idle during bring-up.
+            sysconfig.b.STANDBY_MODE = 1;
+            sysconfig.b.PHY1_UTMI_EN_N = 0;
+            sysconfig.b.USB1_OCP_EN_N = 0;
+            AM335x_USBSS->SYSCONFIG.reg = sysconfig.reg;
+
+            auto& control = *AM335x_CONTROL_MODULE;
+            conf_module_pin_reg_t pad{};
+            pad.b.mode = PINMODE_0; // USB1_DRVVBUS to the board's VBUS switch.
+            pad.b.puden = PULL_DISABLED;
+            control.conf_usb1_drvvbus.reg = pad.reg;
+
+            // TRM 9.3.1.22 requires 0x3C in the top byte on every write.
+            usb_ctrl1_reg_t phy{};
+            phy.reg = (control.usb_ctrl1.reg & 0x00FFFFFFu) | 0x3C000000u;
+            phy.b.cm_pwrdn = 0;
+            phy.b.otg_pwrdn = 0;
+            phy.b.gpiomode = 0;
+            phy.b.otgvdet_en = 1;
+            phy.b.otgsessenden = 1;
+            control.usb_ctrl1.reg = phy.reg;
+            delay_ms(2); // Allow the PHY clock to start before the wrapper reset.
+
+            USB_WRAP_CTRL_reg_t reset{};
+            reset.b.SOFT_RESET_ISOLATION = 1;
+            reset.b.SOFT_RESET = 1;
+            wrapper.CTRL.reg = reset.reg;
+            if (!wait_for(100, [&] {
+                    USB_WRAP_CTRL_reg_t ctrl{};
+                    ctrl.reg = wrapper.CTRL.reg;
+                    return !ctrl.b.SOFT_RESET && !ctrl.b.SOFT_RESET_ISOLATION;
+                }))
+            {
+                LOG_E(tag, "USB1 wrapper reset timeout (CTRL=%08lX)",
+                      static_cast<unsigned long>(wrapper.CTRL.reg));
+                return false;
+            }
+
+            USB_WRAP_MODE_reg_t mode{};
+            mode.b.IDDIG_MUX = 1;
+            mode.b.IDDIG = 0; // Force the A-role before starting the session.
+            wrapper.MODE.reg = mode.reg;
+            USB_WRAP_UTMI_reg_t utmi{};
+            utmi.reg = wrapper.UTMI.reg;
+            utmi.b.OTGDISABLE = 0; // Required by the AM335x MUSB integration in Host mode.
+            utmi.b.VBUSVLDEXTSEL = 0; // Sample the BBB VBUS sense input.
+            wrapper.UTMI.reg = utmi.reg;
+
+            wrapper.IRQENABLECLR0.reg = irq0_sources;
+            wrapper.IRQENABLECLR1.reg = irq1_sources;
+            wrapper.IRQSTAT0.reg = irq0_sources;
+            wrapper.IRQSTAT1.reg = irq1_sources;
+            core.INTRTXE.reg = irq_ep0;
+            core.INTRRXE.reg = 0;
+            core.INTRUSBE.reg = port_events;
+            wrapper.IRQENABLESET0.reg = irq_ep0;
+            wrapper.IRQENABLESET1.reg = port_events;
+            // Poll the enabled wrapper sources. AINTC keeps USBINT1 masked.
+            MUSB_POWER_reg_t power{};
+            power.b.HSENABLE = 1;
+            core.POWER.reg = power.reg;
+            core.TARGET0.TXFUNCADDR.reg = 0;
+            core.TARGET0.TXHUBADDR.reg = 0;
+            core.TARGET0.TXHUBPORT.reg = 0;
+            core.EP0.NAKLIMIT0.reg = 0; // The software timeout applies at every speed.
+
+            MUSB_DEVCTL_reg_t session{};
+            session.b.SESSION = 1;
+            core.DEVCTL.reg = session.reg;
+            return true;
+        }
+
+        void stop() noexcept
+        {
+            core.DEVCTL.reg = 0;
+            wrapper.IRQENABLECLR0.reg = irq_ep0;
+            wrapper.IRQENABLECLR1.reg = port_events;
+        }
+
+        bool connect() noexcept
+        {
+            LOG_I(tag, "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX)",
+                  static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
+                  static_cast<unsigned long>(wrapper.REV.reg),
+                  static_cast<unsigned long>(wrapper.MODE.reg));
+            if (!wait_for(150, [&] {
+                    return (wrapper.IRQSTAT1.reg & bus_errors) ||
+                        (wrapper.STAT.b.DRVVBUS && core.DEVCTL.b.VBUS == 3);
+                }) || (wrapper.IRQSTAT1.reg & bus_errors))
+                return fail("USB1 VBUS did not reach valid state");
+            LOG_I(tag, "VBUS valid, DRVVBUS=%u; waiting for attach (15 s)",
+                  unsigned(wrapper.STAT.b.DRVVBUS));
+            if (!wait_attach())
+                return false;
+            if (!core.DEVCTL.b.HOSTMODE)
+                return fail("USB1 did not enter Host mode");
+
+            MUSB_POWER_reg_t power{};
+            power.reg = core.POWER.reg;
+            power.b.RESET = 1;
+            core.POWER.reg = power.reg;
+            const bool reset_complete = stable_bus(50);
+            power.b.RESET = 0;
+            core.POWER.reg = power.reg;
+            if (!reset_complete || !stable_bus(20))
+                return fail("USB1 bus event during reset/recovery");
+
+            MUSB_DEVCTL_reg_t devctl{};
+            devctl.reg = core.DEVCTL.reg;
+            const Speed speed = core.POWER.b.HSMODE ? Speed::High :
+                devctl.b.LSDEV ? Speed::Low : devctl.b.FSDEV ? Speed::Full : Speed::Unknown;
+            if (speed == Speed::Unknown)
+                return fail("USB1 could not determine device speed");
+            MUSB_TYPE0_reg_t type{};
+            type.b.SPEED = static_cast<uint8_t>(speed);
+            core.EP0.TYPE0.reg = type.reg;
+            LOG_I(tag, "Device attached, reset complete, %s (DEVCTL=%02X POWER=%02X)",
+                  speed_name(speed), unsigned(devctl.reg), unsigned(core.POWER.reg));
+            return true;
+        }
+
+        bool valid_max_packet(uint8_t size) const noexcept
+        {
+            switch (static_cast<Speed>(core.EP0.TYPE0.b.SPEED))
+            {
+            case Speed::High: return size == 64;
+            case Speed::Low: return size == 8;
+            case Speed::Full: return size == 8 || size == 16 || size == 32 || size == 64;
+            default: return false;
+            }
+        }
+
+        // Each request asks for exactly the size of the caller's buffer.
+        template <size_t Length>
+        bool device_descriptor(uint8_t (&data)[Length], uint8_t max_packet) noexcept
+        {
+            static_assert(Length == 8 || Length == device_descriptor_size);
+            constexpr Setup request{0x80, 0x06, device_descriptor_type << 8, 0, Length};
+            if (!send_setup(request))
+                return false;
+
+            size_t received = 0;
+            while (received < Length)
+            {
+                // The command clears RXPKTRDY for the previous packet after its FIFO is drained.
+                if (!wait_ep0(Phase::DataIn, request_packet))
+                    return false;
+                const size_t count = core.EP0.COUNT0.b.COUNT;
+                if (count > max_packet || count > Length - received)
+                    return phase_error(Phase::DataIn, "packet length exceeds request or EP0 limit");
+                for (size_t i = 0; i < count; ++i)
+                    data[received++] = core.FIFO[0].reg8;
+                if (count < max_packet)
+                    break;
+            }
+
+            if (!wait_ep0(Phase::StatusOut, status_packet | tx_ready | disable_ping))
+                return false;
+            core.EP0.CSR0.reg = 0;
+            if (received != Length)
+            {
+                LOG_E(tag, "GET_DESCRIPTOR(Device): expected %u bytes, got %u",
+                      unsigned(Length), unsigned(received));
+                return false;
+            }
+            return true;
+        }
+
+        bool set_address() noexcept
+        {
+            constexpr Setup request{0x00, 0x05, device_address, 0, 0};
+            if (!send_setup(request) ||
+                !wait_ep0(Phase::StatusIn, status_packet | request_packet | disable_ping))
+                return false;
+            if ((core.EP0.CSR0.reg & rx_ready) && core.EP0.COUNT0.b.COUNT != 0)
+                return phase_error(Phase::StatusIn, "SET_ADDRESS status was not zero length");
+            core.EP0.CSR0.reg = 0;
+            if (!stable_bus(3)) // Address recovery before the next SETUP.
+                return fail("USB1 bus event after SET_ADDRESS");
+            core.TARGET0.TXFUNCADDR.reg = device_address; // EP0 uses this for both directions.
+            return true;
+        }
+    };
+
+    unsigned little_endian_word(const uint8_t* data) noexcept
+    {
+        return unsigned(data[0]) | (unsigned(data[1]) << 8);
+    }
+
+    bool probe(HostPort& host) noexcept
+    {
+        if (!host.connect())
+            return false;
+        uint8_t prefix[8]{};
+        LOG_I(tag, "GET_DESCRIPTOR(Device, 8) at address 0");
+        if (!host.device_descriptor(prefix, sizeof(prefix)))
+            return false;
+        if (prefix[0] != device_descriptor_size || prefix[1] != device_descriptor_type ||
+            !host.valid_max_packet(prefix[7]))
+        {
+            LOG_E(tag, "Invalid device descriptor prefix (length=%u type=%u bMaxPacketSize0=%u)",
+                  unsigned(prefix[0]), unsigned(prefix[1]), unsigned(prefix[7]));
+            return false;
+        }
+
+        LOG_I(tag, "EP0 bMaxPacketSize0=%u; SET_ADDRESS(%u)", unsigned(prefix[7]),
+              unsigned(device_address));
+        if (!host.set_address())
+            return false;
+        uint8_t descriptor[device_descriptor_size]{};
+        LOG_I(tag, "GET_DESCRIPTOR(Device, 18) at address %u", unsigned(device_address));
+        if (!host.device_descriptor(descriptor, prefix[7]))
+            return false;
+
+        for (size_t i = 0; i < sizeof(prefix); ++i)
+        {
+            if (descriptor[i] != prefix[i])
+            {
+                LOG_E(tag, "Device descriptor changed after SET_ADDRESS at byte %u", unsigned(i));
+                return false;
+            }
+        }
+        const auto vid = little_endian_word(descriptor + 8);
+        const auto pid = little_endian_word(descriptor + 10);
+        LOG_I(tag, "Device descriptor: VID:PID=%04X:%04X bcdUSB=%04X bNumConfigurations=%u",
+              vid, pid, little_endian_word(descriptor + 2), unsigned(descriptor[17]));
+
+        constexpr char hex[] = "0123456789ABCDEF";
+        char dump[3 * device_descriptor_size]{};
+        for (size_t i = 0; i < sizeof(descriptor); ++i)
+        {
+            const auto byte = descriptor[i];
+            dump[i * 3] = hex[byte >> 4];
+            dump[i * 3 + 1] = hex[byte & 15u];
+            if (i + 1 < sizeof(descriptor))
+                dump[i * 3 + 2] = ' ';
+        }
+        LOG_I(tag, "Device descriptor raw: %s", dump);
+
+        if (vid != 0x0483 || pid != 0x5750)
+        {
+            LOG_W(tag, "EP0 works; expected MPI7002 touch 0483:5750");
+            return false;
+        }
+        LOG_I(tag, "MPI7002 touch 0483:5750: EP0 probe OK");
+        return true;
+    }
+}
+
+int main()
+{
+    if (!init_board())
+        return 1;
+    LOG_I(tag, "BBB USB1 Device Info (Host PIO, RTT + UART0)");
+    HostPort host;
+    if (!host.start())
+        return 1;
+    if (probe(host))
+        return 0; // Leave the successful Host session powered.
+    host.stop();
+    return 1;
+}

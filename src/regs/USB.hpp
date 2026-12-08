@@ -241,7 +241,7 @@ namespace REGS::USB
     {
         struct
         {
-            uint8_t  ENSUSPEND              :  1; ///< [0] (RW) Enables the core SUSPENDM output to the PHY.
+            uint8_t  ENSUSPEND              :  1; ///< [0] (RW) Enables the core SUSPENDM output to the PHY. StarterWare names this bit PWRDNPHY.
             uint8_t  SUSPENDM               :  1; ///< [1] (RW in Host) Write 1 to enter suspend. Peripheral hardware sets it on suspend entry. The flag clears
                                                   ///  on an interrupt status read or when RESUME is set.
             uint8_t  RESUME                 :  1; ///< [2] (RW) Drives resume signaling for a suspended bus. Host software clears it after 20 ms. A resuming
@@ -369,8 +369,8 @@ namespace REGS::USB
     {
         struct
         {
-            uint8_t  SZ                     :  4; ///< [3:0] (RW) Size of one packet buffer, in bytes, is 8 << SZ. Encodings 0–9 select 8–4096 bytes. The
-                                                  ///  allocation must fit in the controller FIFO RAM.
+            uint8_t  SZ                     :  4; ///< [3:0] (RW) One packet buffer is 8 << SZ bytes. Encodings 0–9 select 8–4096 bytes. StarterWare
+                                                  ///  lists constants through 2048 bytes. The allocation must fit in FIFO RAM.
             uint8_t  DPB                    :  1; ///< [4] (RW) 0 selects one buffer. 1 allocates two buffers of the selected size for double-packet buffering.
             uint8_t                         :  3; // [7:5] Reserved.
         } b;
@@ -378,12 +378,14 @@ namespace REGS::USB
     };
 
     /// Dynamic TX or RX FIFO start address for the endpoint selected in INDEX (Mentor 3.10.3–3.10.4).
+    /// StarterWare's 0x01FF mask covers 4 KiB. AM335x has 32 KiB per controller (SPRUH73Q 16.2.6).
     union MUSB_FIFOADD_reg_t
     {
         struct
         {
-            uint16_t ADDR                   : 13; ///< [12:0] (RW) Byte offset in FIFO RAM divided by 8. Start at byte 64 or later for EP1–15 and include both
-                                                  ///  halves of a double-buffered FIFO when sizing the range.
+            uint16_t ADDR                   : 13; ///< [12:0] (RW) Byte offset divided by 8 in the generic MUSB format. On AM335x bit 12 stays zero and
+                                                  ///  the start field is at most 0x0FFF. EP1–15 start at byte 64 or later. The entire allocation,
+                                                  ///  including both packet buffers if DPB is set, must lie below byte 0x8000.
             uint16_t                        :  3; // [15:13] Reserved.
         } b;
         uint16_t reg;
@@ -426,8 +428,9 @@ namespace REGS::USB
         uint8_t reg;
     };
 
-    /// Endpoint 0 control/status, Host interpretation (Mentor 3.3.1–3.3.2). This register contains command and
-    /// write-zero-to-clear status bits. Preserve unrelated pending status when issuing commands.
+    /// Endpoint 0 control/status, Host interpretation (Mentor 3.3.1–3.3.2). StarterWare names the low and high
+    /// byte lanes CSRL0 and CSRH0. This halfword view contains commands and write-zero-to-clear status bits.
+    /// Preserve unrelated pending status when issuing commands.
     union MUSB_CSR0_HOST_reg_t
     {
         struct
@@ -628,6 +631,7 @@ namespace REGS::USB
     };
 
     /// USBSS common initialization window. Offsets are relative to 0x47400000.
+    /// The legacy StarterWare USBSS_IRQ_EOI at +0x20 is reserved in SPRUH73Q Table 16-29.
     struct AM335x_USBSS_Type
     {
         volatile const USB_REV_reg_t              REVREG; // 0x000
@@ -645,7 +649,7 @@ namespace REGS::USB
         volatile const USB_WRAP_STAT_reg_t        STAT; // 0x018
         uint8_t reserved_01c[0x4];
         volatile const USB_WRAP_IRQMSTAT_reg_t    IRQMSTAT; // 0x020
-        uint8_t reserved_024[0x4];
+        uint8_t reserved_024[0x4]; // SPRUH73Q Tables 16-72/16-108 omit the legacy USB_0_IRQ_EOI.
         volatile       USB_WRAP_IRQ0_reg_t        IRQSTATRAW0; // 0x028
         volatile       USB_WRAP_IRQ1_reg_t        IRQSTATRAW1; // 0x02C
         volatile       USB_WRAP_IRQ0_reg_t        IRQSTAT0; // 0x030
