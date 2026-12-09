@@ -13,7 +13,16 @@ namespace
 
     constexpr char tag[] = "usb1";
     constexpr uint32_t connect_timeout_ms = 15'000;
+    constexpr uint32_t attach_debounce_ms = 100;
+    constexpr uint32_t host_mode_timeout_ms = 1'000;
+    constexpr uint32_t vbus_rise_timeout_ms = 150;
+    constexpr uint32_t vbus_fall_timeout_ms = 500;
+    constexpr uint32_t vbus_off_delay_ms = 100;
+    constexpr uint32_t vbus_recovery_stable_ms = 600;
+    constexpr unsigned max_vbus_restarts = 3;
     constexpr uint32_t ep0_timeout_ms = 500;
+    constexpr uint8_t vbus_a_valid = 2;
+    constexpr uint8_t vbus_valid = 3;
     constexpr uint8_t device_address = 1;
     constexpr uint8_t device_descriptor_size = 18;
     constexpr uint8_t device_descriptor_type = 1;
@@ -44,6 +53,7 @@ namespace
 
     enum class Speed : uint8_t { Unknown, High, Full, Low }; // MUSB TYPE0.SPEED encodings.
     enum class Phase { Setup, DataIn, StatusIn, StatusOut };
+    enum class Connection { Ready, VbusFault, HostModeTimeout, Failed };
 
     struct Setup
     {
@@ -120,11 +130,13 @@ namespace
         bool fail(const char* reason) const noexcept
         {
             LOG_E(tag, "%s (IRQ0=%08lX IRQ1=%08lX DEVCTL=%02X POWER=%02X "
-                  "DRVVBUS=%u CSR0=%04X)",
+                  "DRVVBUS=%u CSR0=%04X MODE=%03lX UTMI=%08lX)",
                   reason, static_cast<unsigned long>(wrapper.IRQSTATRAW0.reg),
                   static_cast<unsigned long>(wrapper.IRQSTATRAW1.reg),
                   unsigned(core.DEVCTL.reg), unsigned(core.POWER.reg),
-                  unsigned(wrapper.STAT.b.DRVVBUS), unsigned(core.EP0.CSR0.reg));
+                  unsigned(wrapper.STAT.b.DRVVBUS), unsigned(core.EP0.CSR0.reg),
+                  static_cast<unsigned long>(wrapper.MODE.reg),
+                  static_cast<unsigned long>(wrapper.UTMI.reg));
             return false;
         }
 
@@ -141,35 +153,98 @@ namespace
             });
         }
 
-        bool wait_attach() noexcept
+        Connection check_startup_events(uint32_t events) const noexcept
         {
-            bool attached = false;
-            bool failed = false;
+            if (events & irq_vbus_error)
+                return Connection::VbusFault;
+            if (const char* reason = port_error(events))
+            {
+                fail(reason);
+                return Connection::Failed;
+            }
+            return Connection::Ready;
+        }
+
+        bool vbus_is_valid(const MUSB_DEVCTL_reg_t& device) const noexcept
+        {
+            return device.b.SESSION && device.b.VBUS == vbus_valid && wrapper.STAT.b.DRVVBUS;
+        }
+
+        Connection wait_attach(Connection restart_cause, uint32_t vbus_valid_at) noexcept
+        {
+            const bool scan_live_state = restart_cause != Connection::Ready;
+            const bool settle_vbus = restart_cause == Connection::VbusFault;
+            bool connected_by_event = false;
+            bool wait_for_idle = false;
+            bool power_lost = false;
+            Speed line_speed = Speed::Unknown;
             uint32_t attached_at = 0;
             const bool done = wait_for(connect_timeout_ms, [&] {
-                const uint32_t events = wrapper.IRQSTAT1.reg;
+                const uint32_t events = wrapper.IRQSTATRAW1.reg;
                 if (events & bus_errors)
+                    return true;
+
+                MUSB_DEVCTL_reg_t device{};
+                device.reg = core.DEVCTL.reg;
+                if (settle_vbus && !vbus_is_valid(device))
                 {
-                    failed = true;
+                    power_lost = true;
                     return true;
                 }
-
                 const uint32_t changes = events & attach_events;
                 if (changes)
                 {
                     wrapper.IRQSTAT1.reg = changes;
                     // Both edges can be latched during cable bounce. Use the live line state then.
-                    MUSB_DEVCTL_reg_t device{};
-                    device.reg = core.DEVCTL.reg;
-                    attached = changes == irq_connect ||
+                    connected_by_event = changes == irq_connect ||
                         (changes == attach_events && (device.b.FSDEV || device.b.LSDEV));
+                    wait_for_idle = !connected_by_event;
+                    line_speed = Speed::Unknown;
                     attached_at = now_ms();
                 }
-                return attached && now_ms() - attached_at >= 100;
+
+                if (scan_live_state && !connected_by_event)
+                {
+                    // A device can already be detected when the session restarts, with no
+                    // CONNECT edge available. Only sample the speed flags in a powered Host session.
+                    const bool valid_host = device.b.HOSTMODE && !device.b.BDEVICE &&
+                        vbus_is_valid(device);
+                    const auto detected = valid_host && (device.b.FSDEV != device.b.LSDEV) ?
+                        (device.b.LSDEV ? Speed::Low : Speed::Full) : Speed::Unknown;
+                    // Following an explicit DISCONNECT, require idle before trusting speed flags.
+                    if (detected == Speed::Unknown)
+                        wait_for_idle = false;
+                    const auto candidate = wait_for_idle ? Speed::Unknown : detected;
+                    if (candidate != line_speed)
+                    {
+                        line_speed = candidate;
+                        attached_at = now_ms();
+                    }
+                }
+
+                if (!connected_by_event && line_speed == Speed::Unknown)
+                    return false;
+                const auto now = now_ms();
+                return now - attached_at >= attach_debounce_ms &&
+                    (!settle_vbus || now - vbus_valid_at >= vbus_recovery_stable_ms);
             });
-            if (failed)
-                return fail(port_error(wrapper.IRQSTAT1.reg));
-            return done || fail("USB1 attach timeout (15 s)");
+            const auto status = check_startup_events(wrapper.IRQSTATRAW1.reg & bus_errors);
+            if (status != Connection::Ready)
+                return status;
+            if (power_lost)
+                return Connection::VbusFault;
+            if (!done)
+            {
+                fail("USB1 attach timeout (15 s)");
+                return Connection::Failed;
+            }
+            if (!connected_by_event)
+                LOG_I(tag, "USB1 attach confirmed by stable DEVCTL=%02X after session restart",
+                      unsigned(core.DEVCTL.reg));
+            if (settle_vbus)
+                LOG_I(tag, "USB1 VBUS stable for %lu ms after recovery",
+                      static_cast<unsigned long>(vbus_recovery_stable_ms));
+            return Connection::Ready;
         }
 
         bool wait_ep0(Phase phase, uint16_t command) noexcept
@@ -273,7 +348,12 @@ namespace
             phy.b.otgsessenden = 1;
             control.usb_ctrl1.reg = phy.reg;
             delay_ms(2); // Allow the PHY clock to start before the wrapper reset.
+            return reset_and_start_session();
+        }
 
+    private:
+        bool reset_and_start_session() noexcept
+        {
             USB_WRAP_CTRL_reg_t reset{};
             reset.b.SOFT_RESET_ISOLATION = 1;
             reset.b.SOFT_RESET = 1;
@@ -308,7 +388,7 @@ namespace
             core.INTRUSBE.reg = port_events;
             wrapper.IRQENABLESET0.reg = irq_ep0;
             wrapper.IRQENABLESET1.reg = port_events;
-            // Poll the enabled wrapper sources. AINTC keeps USBINT1 masked.
+            // AINTC keeps USBINT1 masked. Poll raw bus events during startup.
             MUSB_POWER_reg_t power{};
             power.b.HSENABLE = 1;
             core.POWER.reg = power.reg;
@@ -323,6 +403,111 @@ namespace
             return true;
         }
 
+        Connection wait_for_connection(Connection restart_cause) noexcept
+        {
+            LOG_I(tag, "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX)",
+                  static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
+                  static_cast<unsigned long>(wrapper.REV.reg),
+                  static_cast<unsigned long>(wrapper.MODE.reg));
+            const bool vbus_responded = wait_for(vbus_rise_timeout_ms, [&] {
+                return (wrapper.IRQSTATRAW1.reg & bus_errors) ||
+                    (wrapper.STAT.b.DRVVBUS && core.DEVCTL.b.VBUS == vbus_valid);
+            });
+            const auto startup = check_startup_events(wrapper.IRQSTATRAW1.reg & bus_errors);
+            if (startup != Connection::Ready)
+                return startup;
+            if (!vbus_responded)
+            {
+                fail("USB1 VBUS did not reach valid state");
+                return Connection::Failed;
+            }
+            const auto vbus_valid_at = now_ms();
+            LOG_I(tag, "VBUS valid, DRVVBUS=%u; waiting for attach (15 s)",
+                  unsigned(wrapper.STAT.b.DRVVBUS));
+            const auto attach = wait_attach(restart_cause, vbus_valid_at);
+            if (attach != Connection::Ready)
+                return attach;
+
+            // CONNECT may be latched before the sampled role is ready for bus reset.
+            constexpr uint32_t failure_events = bus_errors | irq_disconnect;
+            wait_for(host_mode_timeout_ms, [&] {
+                MUSB_DEVCTL_reg_t state{};
+                state.reg = core.DEVCTL.reg;
+                return state.b.HOSTMODE || !vbus_is_valid(state) ||
+                    (wrapper.IRQSTATRAW1.reg & failure_events);
+            });
+            const auto host = check_startup_events(wrapper.IRQSTATRAW1.reg & failure_events);
+            if (host != Connection::Ready)
+                return host;
+            MUSB_DEVCTL_reg_t state{};
+            state.reg = core.DEVCTL.reg;
+            if (!vbus_is_valid(state))
+                return Connection::VbusFault;
+            return state.b.HOSTMODE ? Connection::Ready : Connection::HostModeTimeout;
+        }
+
+        bool vbus_is_off() const noexcept
+        {
+            return !wrapper.STAT.b.DRVVBUS && core.DEVCTL.b.VBUS < vbus_a_valid;
+        }
+
+        bool restart_session(const char* reason, unsigned attempt, unsigned limit) noexcept
+        {
+            LOG_W(tag, "%s (DEVCTL=%02X IRQ1=%08lX DRVVBUS=%u), restarting session %u/%u",
+                  reason, unsigned(core.DEVCTL.reg),
+                  static_cast<unsigned long>(wrapper.IRQSTATRAW1.reg),
+                  unsigned(wrapper.STAT.b.DRVVBUS), attempt, limit);
+            stop();
+            if (!wait_for(vbus_fall_timeout_ms, [&] { return vbus_is_off(); }))
+                return fail("USB1 VBUS did not fall before session restart");
+            delay_ms(vbus_off_delay_ms);
+            if (!vbus_is_off())
+                return fail("USB1 VBUS rose with the session stopped");
+            return reset_and_start_session();
+        }
+
+        Connection reset_bus() noexcept
+        {
+            MUSB_POWER_reg_t power{};
+            power.reg = core.POWER.reg;
+            power.b.RESET = 1;
+            core.POWER.reg = power.reg;
+            const bool reset_complete = stable_bus(50);
+            power.b.RESET = 0;
+            core.POWER.reg = power.reg;
+            if (!reset_complete || !stable_bus(20))
+            {
+                if (wrapper.IRQSTATRAW1.reg & irq_vbus_error)
+                    return Connection::VbusFault;
+                fail("USB1 bus event during reset/recovery");
+                return Connection::Failed;
+            }
+
+            MUSB_DEVCTL_reg_t devctl{};
+            devctl.reg = core.DEVCTL.reg;
+            if (!vbus_is_valid(devctl))
+                return Connection::VbusFault;
+            if (!devctl.b.HOSTMODE)
+            {
+                fail("USB1 lost HOSTMODE during reset/recovery");
+                return Connection::Failed;
+            }
+            const Speed speed = core.POWER.b.HSMODE ? Speed::High :
+                devctl.b.LSDEV ? Speed::Low : devctl.b.FSDEV ? Speed::Full : Speed::Unknown;
+            if (speed == Speed::Unknown)
+            {
+                fail("USB1 could not determine device speed");
+                return Connection::Failed;
+            }
+            MUSB_TYPE0_reg_t type{};
+            type.b.SPEED = static_cast<uint8_t>(speed);
+            core.EP0.TYPE0.reg = type.reg;
+            LOG_I(tag, "Device attached, reset complete, %s (DEVCTL=%02X POWER=%02X)",
+                  speed_name(speed), unsigned(devctl.reg), unsigned(core.POWER.reg));
+            return Connection::Ready;
+        }
+
+    public:
         void stop() noexcept
         {
             core.DEVCTL.reg = 0;
@@ -332,44 +517,35 @@ namespace
 
         bool connect() noexcept
         {
-            LOG_I(tag, "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX)",
-                  static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
-                  static_cast<unsigned long>(wrapper.REV.reg),
-                  static_cast<unsigned long>(wrapper.MODE.reg));
-            if (!wait_for(150, [&] {
-                    return (wrapper.IRQSTAT1.reg & bus_errors) ||
-                        (wrapper.STAT.b.DRVVBUS && core.DEVCTL.b.VBUS == 3);
-                }) || (wrapper.IRQSTAT1.reg & bus_errors))
-                return fail("USB1 VBUS did not reach valid state");
-            LOG_I(tag, "VBUS valid, DRVVBUS=%u; waiting for attach (15 s)",
-                  unsigned(wrapper.STAT.b.DRVVBUS));
-            if (!wait_attach())
-                return false;
-            if (!core.DEVCTL.b.HOSTMODE)
-                return fail("USB1 did not enter Host mode");
-
-            MUSB_POWER_reg_t power{};
-            power.reg = core.POWER.reg;
-            power.b.RESET = 1;
-            core.POWER.reg = power.reg;
-            const bool reset_complete = stable_bus(50);
-            power.b.RESET = 0;
-            core.POWER.reg = power.reg;
-            if (!reset_complete || !stable_bus(20))
-                return fail("USB1 bus event during reset/recovery");
-
-            MUSB_DEVCTL_reg_t devctl{};
-            devctl.reg = core.DEVCTL.reg;
-            const Speed speed = core.POWER.b.HSMODE ? Speed::High :
-                devctl.b.LSDEV ? Speed::Low : devctl.b.FSDEV ? Speed::Full : Speed::Unknown;
-            if (speed == Speed::Unknown)
-                return fail("USB1 could not determine device speed");
-            MUSB_TYPE0_reg_t type{};
-            type.b.SPEED = static_cast<uint8_t>(speed);
-            core.EP0.TYPE0.reg = type.reg;
-            LOG_I(tag, "Device attached, reset complete, %s (DEVCTL=%02X POWER=%02X)",
-                  speed_name(speed), unsigned(devctl.reg), unsigned(core.POWER.reg));
-            return true;
+            auto restart_cause = Connection::Ready;
+            unsigned vbus_restarts = 0;
+            for (;;)
+            {
+                auto outcome = wait_for_connection(restart_cause);
+                if (outcome == Connection::Ready)
+                    outcome = reset_bus();
+                if (outcome == Connection::Ready)
+                    return true;
+                if (outcome == Connection::Failed)
+                    return false;
+                if (outcome == Connection::VbusFault)
+                {
+                    if (vbus_restarts == max_vbus_restarts)
+                        return fail("USB1 VBUS fault; recovery attempts exhausted");
+                    ++vbus_restarts;
+                    if (!restart_session("USB1 VBUS fault before EP0", vbus_restarts,
+                                         max_vbus_restarts))
+                        return false;
+                }
+                else
+                {
+                    if (restart_cause != Connection::Ready)
+                        return fail("USB1 HOSTMODE timeout after session restart");
+                    if (!restart_session("USB1 HOSTMODE timeout", 1, 1))
+                        return false;
+                }
+                restart_cause = outcome;
+            }
         }
 
         bool valid_max_packet(uint8_t size) const noexcept
