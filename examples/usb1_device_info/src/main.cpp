@@ -1,3 +1,4 @@
+#include "drivers/touch_sensors/Mpi7002.hpp"
 #include "hal/INTC.hpp"
 #include "hal/sysTimer.hpp"
 #include "log/log.h"
@@ -10,6 +11,7 @@ namespace
     using namespace REGS::USB;
     using namespace REGS::CONTROL_MODULE;
     using namespace REGS::PRCM;
+    using DRIVERS::TOUCH_SENSORS::Mpi7002;
 
     constexpr char tag[] = "usb1";
     constexpr uint32_t connect_timeout_ms = 15'000;
@@ -25,7 +27,10 @@ namespace
     constexpr uint8_t vbus_valid = 3;
     constexpr uint8_t device_address = 1;
     constexpr uint8_t device_descriptor_size = 18;
-    constexpr uint8_t device_descriptor_type = 1;
+    constexpr uint8_t device_descriptor_type = 0x01;
+    constexpr uint8_t configuration_descriptor_type = 0x02;
+    constexpr uint8_t configuration_header_size = 9;
+    constexpr uint16_t configuration_buffer_size = 1024;
 
     // USB1 wrapper interrupt banks. IRQSTAT0/1 acknowledge with a write of 1.
     constexpr uint32_t irq_ep0 = BIT(0);
@@ -559,23 +564,22 @@ namespace
             }
         }
 
-        // Each request asks for exactly the size of the caller's buffer.
-        template <size_t Length>
-        bool device_descriptor(uint8_t (&data)[Length], uint8_t max_packet) noexcept
+        // A standard device-recipient GET_DESCRIPTOR request with an IN data stage.
+        bool read_descriptor(uint8_t type, uint8_t index, uint8_t* data,
+                             uint16_t length, uint8_t max_packet) noexcept
         {
-            static_assert(Length == 8 || Length == device_descriptor_size);
-            constexpr Setup request{0x80, 0x06, device_descriptor_type << 8, 0, Length};
+            const Setup request{0x80, 0x06, uint16_t((unsigned(type) << 8) | index), 0, length};
             if (!send_setup(request))
                 return false;
 
             size_t received = 0;
-            while (received < Length)
+            while (received < length)
             {
                 // The command clears RXPKTRDY for the previous packet after its FIFO is drained.
                 if (!wait_ep0(Phase::DataIn, request_packet))
                     return false;
                 const size_t count = core.EP0.COUNT0.b.COUNT;
-                if (count > max_packet || count > Length - received)
+                if (count > max_packet || count > length - received)
                     return phase_error(Phase::DataIn, "packet length exceeds request or EP0 limit");
                 for (size_t i = 0; i < count; ++i)
                     data[received++] = core.FIFO[0].reg8;
@@ -586,10 +590,10 @@ namespace
             if (!wait_ep0(Phase::StatusOut, status_packet | tx_ready | disable_ping))
                 return false;
             core.EP0.CSR0.reg = 0;
-            if (received != Length)
+            if (received != length)
             {
-                LOG_E(tag, "GET_DESCRIPTOR(Device): expected %u bytes, got %u",
-                      unsigned(Length), unsigned(received));
+                LOG_E(tag, "GET_DESCRIPTOR(type=%02X index=%u): expected %u bytes, got %u",
+                      unsigned(type), unsigned(index), unsigned(length), unsigned(received));
                 return false;
             }
             return true;
@@ -616,13 +620,73 @@ namespace
         return unsigned(data[0]) | (unsigned(data[1]) << 8);
     }
 
+    void log_hid_interrupt_in(const Mpi7002::HidInterruptIn& endpoint) noexcept
+    {
+        LOG_I(tag, "MPI7002 HID bInterfaceNumber=%u bAlternateSetting=%u subclass=%02X protocol=%02X "
+              "reportDescriptorLength=%u", unsigned(endpoint.interface_number),
+              unsigned(endpoint.alternate_setting), unsigned(endpoint.subclass),
+              unsigned(endpoint.protocol), unsigned(endpoint.report_descriptor_length));
+        LOG_I(tag, "MPI7002 Interrupt IN bEndpointAddress=0x%02X wMaxPacketSize=0x%04X bInterval=%u",
+              unsigned(endpoint.endpoint_address), unsigned(endpoint.max_packet_size),
+              unsigned(endpoint.interval));
+    }
+
+    bool read_touch_configuration(HostPort& host, uint8_t max_packet) noexcept
+    {
+        constexpr uint8_t configuration_index = 0; // MPI7002 advertises one configuration.
+        uint8_t header[configuration_header_size];
+        LOG_I(tag, "GET_DESCRIPTOR(Configuration) index=%u length=%u",
+              unsigned(configuration_index), unsigned(sizeof(header)));
+        if (!host.read_descriptor(configuration_descriptor_type, configuration_index, header,
+                                  sizeof(header), max_packet))
+            return false;
+
+        const auto total = little_endian_word(header + 2);
+        if (header[0] != sizeof(header) || header[1] != configuration_descriptor_type ||
+            total < sizeof(header) || total > configuration_buffer_size)
+        {
+            LOG_E(tag, "Invalid Configuration header (bLength=%u type=%02X wTotalLength=%u cap=%u)",
+                  unsigned(header[0]), unsigned(header[1]), total, unsigned(configuration_buffer_size));
+            return false;
+        }
+
+        uint8_t configuration[configuration_buffer_size];
+        LOG_I(tag, "GET_DESCRIPTOR(Configuration) index=%u length=%u", unsigned(configuration_index), total);
+        if (!host.read_descriptor(configuration_descriptor_type, configuration_index, configuration,
+                                  static_cast<uint16_t>(total), max_packet))
+            return false;
+        for (size_t i = 0; i < sizeof(header); ++i)
+        {
+            if (configuration[i] != header[i])
+            {
+                LOG_E(tag, "Configuration header changed between reads at byte %u", unsigned(i));
+                return false;
+            }
+        }
+        LOG_I(tag, "Configuration Descriptor: wTotalLength=%u bNumInterfaces=%u bConfigurationValue=%u",
+              total, unsigned(header[4]), unsigned(header[5]));
+        switch (Mpi7002::scan_configuration(configuration, total, log_hid_interrupt_in))
+        {
+        case Mpi7002::ConfigurationStatus::Found:
+            LOG_I(tag, "MPI7002 Configuration Descriptor OK");
+            return true;
+        case Mpi7002::ConfigurationStatus::NoHidInterruptIn:
+            LOG_E(tag, "MPI7002 configuration has no HID Interrupt IN with a Report Descriptor");
+            return false;
+        case Mpi7002::ConfigurationStatus::Malformed:
+            LOG_E(tag, "MPI7002 Configuration Descriptor is malformed");
+            return false;
+        }
+        return false;
+    }
+
     bool probe(HostPort& host) noexcept
     {
         if (!host.connect())
             return false;
         uint8_t prefix[8]{};
         LOG_I(tag, "GET_DESCRIPTOR(Device, 8) at address 0");
-        if (!host.device_descriptor(prefix, sizeof(prefix)))
+        if (!host.read_descriptor(device_descriptor_type, 0, prefix, sizeof(prefix), sizeof(prefix)))
             return false;
         if (prefix[0] != device_descriptor_size || prefix[1] != device_descriptor_type ||
             !host.valid_max_packet(prefix[7]))
@@ -638,7 +702,7 @@ namespace
             return false;
         uint8_t descriptor[device_descriptor_size]{};
         LOG_I(tag, "GET_DESCRIPTOR(Device, 18) at address %u", unsigned(device_address));
-        if (!host.device_descriptor(descriptor, prefix[7]))
+        if (!host.read_descriptor(device_descriptor_type, 0, descriptor, sizeof(descriptor), prefix[7]))
             return false;
 
         for (size_t i = 0; i < sizeof(prefix); ++i)
@@ -666,13 +730,18 @@ namespace
         }
         LOG_I(tag, "Device descriptor raw: %s", dump);
 
-        if (vid != 0x0483 || pid != 0x5750)
+        if (vid != Mpi7002::vendor_id || pid != Mpi7002::product_id)
         {
             LOG_W(tag, "EP0 works; expected MPI7002 touch 0483:5750");
             return false;
         }
         LOG_I(tag, "MPI7002 touch 0483:5750: EP0 probe OK");
-        return true;
+        if (descriptor[17] == 0)
+        {
+            LOG_E(tag, "MPI7002 device advertises no configurations");
+            return false;
+        }
+        return read_touch_configuration(host, prefix[7]);
     }
 }
 

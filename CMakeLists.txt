@@ -52,6 +52,7 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/hal/video/EdidReport.cpp
                  src/hal/video/Lcdc.cpp
                  src/hal/video/Tda19988.cpp
+                 src/drivers/touch_sensors/Mpi7002.cpp
                  src/hal/EDMA/periph/UartBackend.hpp
                  src/hal/EDMA/EDMA.cpp
                  src/hal/MMCSD/MMCSD.hpp
@@ -80,6 +81,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm
             src/hal/video/Edid.cpp
             src/hal/video/Lcdc.cpp
             src/hal/video/Tda19988.cpp
+            src/drivers/touch_sensors/Mpi7002.cpp
             APPEND PROPERTY COMPILE_OPTIONS -mno-unaligned-access)
 endif()
 

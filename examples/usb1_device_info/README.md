@@ -1,10 +1,10 @@
 # USB1 Device Info на BeagleBone Black Rev C
 
 Первый пример USB1 Host для тача MPI7002 с VID:PID `0483:5750`.
-Приложение делает один пробный обмен через `EP0` в PIO и выводит
-18 байтов USB Device Descriptor. Успешный обмен заканчивается строкой
-`MPI7002 touch 0483:5750: EP0 probe OK`. Конфигурация устройства и HID-репорты
-остаются следующим этапом.
+Приложение читает Device Descriptor и Configuration Descriptor через `EP0`
+в PIO через FIFO и выводит параметры HID-интерфейсов и точек `Interrupt IN`
+в RTT и UART0. Успешная проверка заканчивается строкой
+`MPI7002 Configuration Descriptor OK`.
 
 ## Подключение и запуск
 
@@ -50,6 +50,16 @@
 | Сброс шины 50 мс и восстановление 20 мс | `Device attached, reset complete` и определённая скорость |
 | `GET_DESCRIPTOR(Device)`, адрес 0, длина 8 | `EP0 bMaxPacketSize0=…` |
 | `SET_ADDRESS(1)` со статусом IN, затем `GET_DESCRIPTOR(Device)` по адресу 1, длина 18 | `Device descriptor: VID:PID=0483:5750` и строка с сырыми байтами |
+| `GET_DESCRIPTOR(Configuration)`, индекс 0, сначала 9 байт, затем `wTotalLength` | `Configuration Descriptor` с полями `bNumInterfaces` и `bConfigurationValue` |
+| Разбор конфигурации MPI7002 | `MPI7002 HID` с номером интерфейса, альтернативной настройкой и длиной Report Descriptor, затем `MPI7002 Interrupt IN` с `bEndpointAddress`, `wMaxPacketSize` и `bInterval` |
+
+`HostPort` выполняет обмен через EP0 и передаёт считанные байты классу
+[`Mpi7002`](../../src/drivers/touch_sensors/Mpi7002.hpp). Пример отводит
+под конфигурацию до 1024 байт. Драйвер проверяет границы дескрипторов и
+показывает объявленные HID-точки `Interrupt IN` с привязкой к интерфейсу.
+Если HID-интерфейсов несколько, назначение каждого уточним по его Report Descriptor.
+Следующий этап — `SET_CONFIGURATION`, чтение Report Descriptor и приём
+репортов касаний.
 
 При запуске код опрашивает `IRQSTATRAW1` USB1 и подтверждает события
 подключения и отключения записью единиц в `IRQSTAT1`. Линия USBINT1 в AINTC
@@ -104,8 +114,9 @@ MUSB лимит для USB1 увеличили до **трёх перезапу�
 
 Для проверки запусти Debug через Ozone или запиши пару `MLO` и
 `APP.BIN` на microSD. Запитай BBB через DC 5 В, дождись `VBUS valid`
-и подключи тач в пределах 15 секунд. Успешный обмен заканчивается
-строкой `EP0 probe OK` в RTT или UART0.
+и подключи тач в пределах 15 секунд. Сообщение `EP0 probe OK` подтверждает
+чтение Device Descriptor. После него ищи `MPI7002 Configuration Descriptor OK`
+и параметры HID в RTT или UART0.
 
 Регистры описаны в [USB.hpp](../../src/regs/USB.hpp).
 Последовательности SETUP, DATA IN и STATUS приведены в
@@ -113,8 +124,9 @@ MUSB лимит для USB1 увеличили до **трёх перезапу�
 
 ## Проверка на BBB Rev C
 
-Ниже приведены фрагменты трёх успешных прогонов с MPI7002. Во всех
-трёх случаях сработал первый повтор (`1/3`), после возврата VBUS
+Ниже приведены фрагменты трёх успешных прогонов с MPI7002 до добавления
+чтения Configuration Descriptor. Во всех трёх случаях сработал первый
+повтор (`1/3`), после возврата VBUS
 прошло 600 мс, затем хост назначил адрес и прочитал все 18 байт
 Device Descriptor по EP0. Успех на втором и третьем повторах и
 остановку после исчерпания лимита проверили на модели регистров.

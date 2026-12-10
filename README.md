@@ -5,7 +5,7 @@
 
 | Каталог | Что внутри |
 |---|---|
-| [`src/`](src/) | Типизированные [регистры SoC](src/regs/), [HAL и код платы](src/hal/), [стартовый код](src/startup/) и [логирование](src/log/README.md) |
+| [`src/`](src/) | Типизированные [регистры SoC](src/regs/), [HAL и код платы](src/hal/), [драйверы внешних устройств](src/drivers/), [стартовый код](src/startup/) и [логирование](src/log/README.md) |
 | [`examples/`](examples/) | Загрузчик, примеры периферии и FreeRTOS. README каждого примера описывает подключение, сборку, запуск и ожидаемый результат |
 | [`tools/`](tools/) | Инициализация DDR для J-Link, упаковка образов, подготовка microSD, конфигурации OpenOCD и скрипты для регистров и пинов |
 
@@ -75,7 +75,7 @@
 | [microSD, FatFs](examples/sd_fatfs/README.md) | `am335x_sd_fatfs` | Работа с FAT и exFAT |
 | [UART CLI](examples/uart_cli/README.md) | `am335x_uart_cli` | Терминал и тесты UART0 |
 | [UART DMA](examples/uart_dma/README.md) | `am335x_uart_dma` | Эхо UART0 через EDMA |
-| [USB1 Device Info](examples/usb1_device_info/README.md) | `am335x_usb1_device_info` | USB Host PIO и чтение Device Descriptor через EP0 |
+| [USB1 Device Info](examples/usb1_device_info/README.md) | `am335x_usb1_device_info` | USB Host PIO, чтение Device Descriptor и поиск HID Interrupt IN тача MPI7002 по Configuration Descriptor через EP0 |
 
 ## Документация и инструменты разработки
 
