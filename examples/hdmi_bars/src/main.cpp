@@ -1,11 +1,10 @@
+#include "BoardInit.hpp"
 #include "hal/boards/beaglebone_black.hpp"
 #include "hal/sysTimer.hpp"
 #include "hal/video/EdidReport.hpp"
 #include "hal/video/Lcdc.hpp"
 #include "hal/video/Tda19988.hpp"
 #include "log/log.h"
-
-bool init_board() noexcept;
 
 namespace {
 using namespace HAL::VIDEO;
@@ -138,7 +137,7 @@ void draw_bars(const Mode& mode) noexcept {
 }  // namespace
 
 int main() {
-    if (!init_board()) return 1;
+    if (!EXAMPLES::InitPioBoard(EXAMPLES::PioMemory::kFlatUncached)) return 1;
     LOG_I(tag, "BeagleBone Black HDMI color bars (DDR)");
     Board::configure_i2c0_pins();
     HAL::I2C::Master bus{REGS::I2C::AM335x_I2C_0_BASE};

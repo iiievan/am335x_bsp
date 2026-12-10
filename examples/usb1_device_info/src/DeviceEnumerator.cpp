@@ -13,19 +13,17 @@ using DRIVERS::TOUCH_SENSORS::Mpi7002;
 
 constexpr char kTag[] = "usb1";
 constexpr uint8_t kDefaultConfigurationIndex = 0;
+constexpr size_t kMaxHidReportDescriptorLength = 1024;
+constexpr size_t kDumpBytesPerLine = 16;
 
-template <size_t N>
-void FormatHexDump(const std::array<uint8_t, N>& bytes, char (&out)[3 * N]) noexcept {
+void FormatHexDump(const uint8_t* bytes, size_t length, char* out) noexcept {
     constexpr char kHex[] = "0123456789ABCDEF";
-    for (size_t i = 0; i < N; ++i) {
+    for (size_t i = 0; i < length; ++i) {
         const uint8_t value = bytes[i];
         out[i * 3] = kHex[value >> 4];
         out[i * 3 + 1] = kHex[value & 0x0Fu];
-        if (i + 1 < N) {
-            out[i * 3 + 2] = ' ';
-        }
+        out[i * 3 + 2] = i + 1 < length ? ' ' : '\0';
     }
-    out[3 * N - 1] = '\0';
 }
 
 void LogHidInterruptIn(const Mpi7002::HidInterruptIn& endpoint) noexcept {
@@ -51,20 +49,22 @@ bool DeviceEnumerator::ReadDescriptor(DescriptorType type,
                                       uint8_t* data,
                                       uint16_t length,
                                       uint8_t max_packet) noexcept {
+    return ReadDescriptor(SetupPacket::GetDescriptor(type, index, length), data, max_packet);
+}
+
+bool DeviceEnumerator::ReadDescriptor(const SetupPacket& setup,
+                                      uint8_t* data,
+                                      uint8_t max_packet) noexcept {
     size_t received = 0;
-    if (!port_.ControlIn(SetupPacket::GetDescriptor(type, index, length),
-                         data,
-                         length,
-                         max_packet,
-                         &received)) {
+    if (!port_.ControlIn(setup, data, setup.length, max_packet, &received)) {
         return false;
     }
-    if (received != length) {
+    if (received != setup.length) {
         LOG_E(kTag,
-              "GET_DESCRIPTOR(type=%02X index=%u): expected %u bytes, got %u",
-              unsigned(type),
-              unsigned(index),
-              unsigned(length),
+              "GET_DESCRIPTOR(wValue=0x%04X wIndex=%u): expected %u bytes, got %u",
+              unsigned(setup.value),
+              unsigned(setup.index),
+              unsigned(setup.length),
               unsigned(received));
         return false;
     }
@@ -128,7 +128,7 @@ bool DeviceEnumerator::EnumerateDevice(uint8_t assigned_address, DeviceDescripto
           unsigned(descriptor.num_configurations()));
 
     char dump[3 * DeviceDescriptor::kSize]{};
-    FormatHexDump(descriptor.raw, dump);
+    FormatHexDump(descriptor.raw.data(), descriptor.raw.size(), dump);
     LOG_I(kTag, "Device descriptor raw: %s", dump);
 
     if (out != nullptr) {
@@ -137,7 +137,8 @@ bool DeviceEnumerator::EnumerateDevice(uint8_t assigned_address, DeviceDescripto
     return true;
 }
 
-bool DeviceEnumerator::ReadTouchConfiguration(uint8_t max_packet) noexcept {
+bool DeviceEnumerator::ProbeMpi7002Touch(uint8_t max_packet,
+                                         Mpi7002::HidInterruptIn& endpoint) noexcept {
     ConfigurationHeader header{};
     LOG_I(kTag,
           "GET_DESCRIPTOR(Configuration) index=%u length=%u",
@@ -188,22 +189,74 @@ bool DeviceEnumerator::ReadTouchConfiguration(uint8_t max_packet) noexcept {
           unsigned(header.num_interfaces()),
           unsigned(header.configuration_value()));
 
-    switch (Mpi7002::scan_configuration(configuration.data(), total, LogHidInterruptIn)) {
-        case Mpi7002::ConfigurationStatus::Found:
-            LOG_I(kTag, "MPI7002 Configuration Descriptor OK");
-            return true;
-        case Mpi7002::ConfigurationStatus::NoHidInterruptIn:
-            LOG_E(kTag, "MPI7002 configuration has no HID Interrupt IN with a Report Descriptor");
-            return false;
-        case Mpi7002::ConfigurationStatus::Malformed:
-            LOG_E(kTag, "MPI7002 Configuration Descriptor is malformed");
-            return false;
+    Mpi7002::DefaultHidInterface hid{};
+    const auto status =
+        Mpi7002::scan_configuration(configuration.data(), total, LogHidInterruptIn, &hid);
+    if (status == Mpi7002::ConfigurationStatus::Malformed) {
+        LOG_E(kTag, "MPI7002 Configuration Descriptor is malformed");
+        return false;
     }
-    return false;
+    if (status == Mpi7002::ConfigurationStatus::NoHidInterruptIn) {
+        LOG_E(kTag, "MPI7002 configuration has no HID Interrupt IN with a Report Descriptor");
+        return false;
+    }
+    LOG_I(kTag, "MPI7002 Configuration Descriptor OK");
+
+    const auto& candidate = hid.endpoint;
+    if (hid.ambiguous || candidate.endpoint_address == 0) {
+        LOG_E(kTag, "MPI7002 needs a single HID Interrupt IN endpoint in alternate setting 0");
+        return false;
+    }
+    if (candidate.report_descriptor_length > kMaxHidReportDescriptorLength) {
+        LOG_E(kTag,
+              "MPI7002 Report Descriptor length %u exceeds buffer limit %u",
+              unsigned(candidate.report_descriptor_length),
+              unsigned(kMaxHidReportDescriptorLength));
+        return false;
+    }
+
+    const uint8_t value = header.configuration_value();
+    LOG_I(kTag, "SET_CONFIGURATION(%u)", unsigned(value));
+    if (!port_.ControlNoData(SetupPacket::SetConfiguration(value))) {
+        return false;
+    }
+    LOG_I(kTag, "SET_CONFIGURATION(%u) OK", unsigned(value));
+    if (!ReadHidReportDescriptor(candidate.interface_number,
+                                 candidate.report_descriptor_length,
+                                 max_packet)) {
+        return false;
+    }
+    endpoint = candidate;
+    return true;
 }
 
-bool DeviceEnumerator::ProbeMpi7002Touch(uint8_t max_packet) noexcept {
-    return ReadTouchConfiguration(max_packet);
+bool DeviceEnumerator::ReadHidReportDescriptor(uint8_t interface_number,
+                                               uint16_t length,
+                                               uint8_t max_packet) noexcept {
+    std::array<uint8_t, kMaxHidReportDescriptorLength> report{};
+    LOG_I(kTag,
+          "GET_DESCRIPTOR(Report) interface=%u length=%u",
+          unsigned(interface_number),
+          unsigned(length));
+    if (!ReadDescriptor(SetupPacket::GetHidReportDescriptor(interface_number, length),
+                        report.data(),
+                        max_packet)) {
+        return false;
+    }
+
+    char dump[3 * kDumpBytesPerLine]{};
+    for (size_t offset = 0; offset < length; offset += kDumpBytesPerLine) {
+        const size_t remaining = length - offset;
+        const size_t count = remaining < kDumpBytesPerLine ? remaining : kDumpBytesPerLine;
+        FormatHexDump(report.data() + offset, count, dump);
+        LOG_I(kTag, "HID Report Descriptor [%04X]: %s", unsigned(offset), dump);
+    }
+    LOG_I(kTag, "MPI7002 HID Report Descriptor OK (%u bytes)", unsigned(length));
+    if (!Mpi7002::MatchesReportDescriptor(report.data(), length)) {
+        LOG_E(kTag, "MPI7002 Report Descriptor differs from the supported touch layout");
+        return false;
+    }
+    return true;
 }
 
 }  // namespace usb1_example

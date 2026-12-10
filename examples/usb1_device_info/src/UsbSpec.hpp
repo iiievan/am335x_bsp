@@ -50,6 +50,7 @@ enum class DescriptorType : uint8_t {
     kString = 0x03,
     kInterface = 0x04,
     kEndpoint = 0x05,
+    kHidReport = 0x22,
 };
 
 struct SetupPacket {
@@ -61,8 +62,10 @@ struct SetupPacket {
 
     static constexpr uint8_t kDirDeviceToHost = 0x80;
     static constexpr uint8_t kDirHostToDevice = 0x00;
+    static constexpr uint8_t kRecipientInterface = 0x01;
     static constexpr uint8_t kReqSetAddress = 0x05;
     static constexpr uint8_t kReqGetDescriptor = 0x06;
+    static constexpr uint8_t kReqSetConfiguration = 0x09;
 
     [[nodiscard]] static constexpr SetupPacket GetDescriptor(DescriptorType type,
                                                              uint8_t index,
@@ -78,6 +81,18 @@ struct SetupPacket {
 
     [[nodiscard]] static constexpr SetupPacket SetAddress(uint8_t address) noexcept {
         return SetupPacket{kDirHostToDevice, kReqSetAddress, address, 0, 0};
+    }
+
+    [[nodiscard]] static constexpr SetupPacket SetConfiguration(uint8_t value) noexcept {
+        return SetupPacket{kDirHostToDevice, kReqSetConfiguration, value, 0, 0};
+    }
+
+    [[nodiscard]] static constexpr SetupPacket GetHidReportDescriptor(uint8_t interface_number,
+                                                                      uint16_t length) noexcept {
+        auto setup = GetDescriptor(DescriptorType::kHidReport, 0, length);
+        setup.request_type |= kRecipientInterface;
+        setup.index = interface_number;
+        return setup;
     }
 
     [[nodiscard]] constexpr std::array<uint8_t, 8> ToBytes() const noexcept {

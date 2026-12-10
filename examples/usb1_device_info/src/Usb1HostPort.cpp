@@ -19,6 +19,21 @@ using hw::WrapperIrq0;
 using hw::WrapperIrq1;
 
 constexpr char kTag[] = "usb1";
+constexpr unsigned kInterruptInLocalEp = 1;
+constexpr unsigned kInterruptInEpIndex = kInterruptInLocalEp - 1;
+constexpr unsigned kInterruptInFifoOffset = 64;  // Fixed EP0 FIFO occupies the first 64 bytes.
+
+struct HostRxCsr {
+    static constexpr uint16_t kPacketReady = BIT(0);
+    static constexpr uint16_t kError = BIT(2);
+    static constexpr uint16_t kDataError = BIT(3);
+    static constexpr uint16_t kFlushFifo = BIT(4);
+    static constexpr uint16_t kRequestPacket = BIT(5);
+    static constexpr uint16_t kStall = BIT(6);
+    static constexpr uint16_t kClearToggle = BIT(7);
+    static constexpr uint16_t kHardErrors = kError | kStall;
+    static constexpr uint16_t kPreserveStatus = kPacketReady | kHardErrors | kDataError;
+};
 
 // Tracks attach/detach edges and live DEVCTL line-speed state across cable bounce
 // and post-VBUS-fault session restarts where CONNECT edge IRQ may already be latched.
@@ -165,6 +180,10 @@ bool Usb1HostPort::Start() noexcept {
 }
 
 void Usb1HostPort::Stop() noexcept {
+    if (interrupt_in_max_packet_ != 0) {
+        core_.EP[kInterruptInEpIndex].RXCSR.reg = 0;
+        interrupt_in_max_packet_ = 0;
+    }
     core_.DEVCTL.reg = 0;
     wrapper_.IRQENABLECLR0.reg = WrapperIrq0::kEp0;
     wrapper_.IRQENABLECLR1.reg = WrapperIrq1::kPortEvents;
@@ -600,7 +619,7 @@ bool Usb1HostPort::ControlNoData(const SetupPacket& setup) noexcept {
         return false;
     }
     if ((core_.EP0.CSR0.reg & HostCsr0::kRxReady) && core_.EP0.COUNT0.b.COUNT != 0) {
-        return LogEp0Failure(Ep0Phase::kStatusIn, "SET_ADDRESS status was not zero length");
+        return LogEp0Failure(Ep0Phase::kStatusIn, "status packet was not zero length");
     }
     core_.EP0.CSR0.reg = 0;
     return true;
@@ -615,6 +634,100 @@ bool Usb1HostPort::SetDeviceAddress(uint8_t address) noexcept {
     }
     core_.TARGET0.TXFUNCADDR.reg = address;  // EP0 uses this for both directions.
     return true;
+}
+
+bool Usb1HostPort::ConfigureInterruptIn(uint8_t device_address,
+                                        uint8_t endpoint_address,
+                                        uint16_t max_packet,
+                                        uint8_t interval) noexcept {
+    const uint8_t target_ep = endpoint_address & 0x0Fu;
+    if (speed_ != Speed::kFull || device_address == 0 || device_address > 127 ||
+        (endpoint_address & 0xF0u) != 0x80 || target_ep == 0 || max_packet == 0 ||
+        max_packet > 64 || interval == 0 || interrupt_in_max_packet_ != 0) {
+        return LogPortFailure("Unsupported full-speed Interrupt IN setup");
+    }
+
+    auto& ep = core_.EP[kInterruptInEpIndex];
+    auto& target = core_.TARGET[kInterruptInEpIndex];
+    const auto index = core_.INDEX.reg;
+    core_.INDEX.reg = kInterruptInLocalEp;
+    MUSB_FIFOSZ_reg_t fifo_size{};
+    for (unsigned bytes = 8; bytes < max_packet; bytes <<= 1)
+        ++fifo_size.b.SZ;
+    core_.RXFIFOSZ.reg = fifo_size.reg;
+    core_.RXFIFOADD.reg = kInterruptInFifoOffset / 8;
+    core_.INDEX.reg = index;
+
+    target.RXFUNCADDR.reg = device_address;
+    target.RXHUBADDR.reg = 0;
+    target.RXHUBPORT.reg = 0;
+    MUSB_TYPE_reg_t type{};
+    type.b.TARGET_EP = target_ep;
+    type.b.PROTOCOL = 3;  // Interrupt.
+    type.b.SPEED = static_cast<uint8_t>(speed_);
+    ep.RXTYPE.reg = type.reg;
+    ep.RXMAXP.reg = max_packet;
+    ep.RXINTERVAL.reg = interval;
+    ep.RXCSR.reg = HostRxCsr::kClearToggle |
+                   ((ep.RXCSR.reg & HostRxCsr::kPacketReady) ? HostRxCsr::kFlushFifo : 0u);
+    // Use CSR polling. DMA, AUTOREQ, AUTOCLEAR and the RX IRQ remain disabled.
+    interrupt_in_max_packet_ = max_packet;
+    LOG_I(kTag,
+          "Interrupt IN 0x%02X -> local RX EP%u, max=%u interval=%u frame(s)",
+          unsigned(endpoint_address),
+          kInterruptInLocalEp,
+          unsigned(max_packet),
+          unsigned(interval));
+    return true;
+}
+
+Usb1HostPort::InterruptInResult Usb1HostPort::PollInterruptIn(uint8_t* buffer,
+                                                              size_t capacity,
+                                                              size_t& received) noexcept {
+    received = 0;
+    if (interrupt_in_max_packet_ == 0) return InterruptInResult::kFailed;
+
+    if (const char* reason =
+            PortErrorReason(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents)) {
+        LogPortFailure(reason);
+        return InterruptInResult::kFailed;
+    }
+    MUSB_DEVCTL_reg_t devctl{};
+    devctl.reg = core_.DEVCTL.reg;
+    if (!devctl.b.HOSTMODE || !IsVbusValid(devctl)) {
+        LogPortFailure("USB1 lost Host mode or VBUS in Interrupt IN");
+        return InterruptInResult::kFailed;
+    }
+
+    auto& ep = core_.EP[kInterruptInEpIndex];
+    const uint16_t csr = ep.RXCSR.reg;
+    if (csr & HostRxCsr::kHardErrors) {
+        LOG_E(kTag, "Interrupt IN failed (RXCSR=%04X)", unsigned(csr));
+        return InterruptInResult::kFailed;
+    }
+    if (csr & HostRxCsr::kPacketReady) {
+        const size_t count = ep.RXCOUNT.b.COUNT;
+        if (count > interrupt_in_max_packet_ || count > capacity) {
+            ep.RXCSR.reg = HostRxCsr::kFlushFifo | HostRxCsr::kPreserveStatus;
+            LOG_E(kTag,
+                  "Interrupt IN packet exceeds buffer or endpoint limit (%u)",
+                  unsigned(count));
+            return InterruptInResult::kFailed;
+        }
+        for (size_t i = 0; i < count; ++i)
+            buffer[i] = core_.FIFO[kInterruptInLocalEp].reg8;
+        ep.RXCSR.reg = HostRxCsr::kHardErrors;  // Acknowledge the packet after draining the FIFO.
+        received = count;
+        return InterruptInResult::kPacket;
+    }
+    if (csr & HostRxCsr::kDataError) {
+        // A NAK/idle indication leaves the periodic pipe active.
+        ep.RXCSR.reg = (csr & HostRxCsr::kRequestPacket) |
+                       (HostRxCsr::kPreserveStatus & ~HostRxCsr::kDataError);
+    } else if (!(csr & HostRxCsr::kRequestPacket)) {
+        ep.RXCSR.reg = HostRxCsr::kRequestPacket | HostRxCsr::kPreserveStatus;
+    }
+    return InterruptInResult::kPending;
 }
 
 }  // namespace usb1_example

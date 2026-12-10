@@ -1,3 +1,10 @@
+# Compile the selected profile with the firmware's log options and port headers.
+function(am335x_use_board_init target profile)
+    set(init_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/common/board_init")
+    target_sources(${target} PRIVATE "${init_dir}/${profile}.cpp")
+    target_include_directories(${target} PRIVATE "${init_dir}")
+endfunction()
+
 set(AM335X_SD_IMAGES OFF)
 if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
     set(AM335X_SD_IMAGES ON)
@@ -9,6 +16,7 @@ add_subdirectory(bootloader)
 add_subdirectory(freertos)
 
 add_subdirectory(hdmi_bars)
+add_subdirectory(usb1_device_info)
 
 # These examples use the RTT backend directly.
 if(TARGET am335x::log_rtt)
@@ -17,7 +25,6 @@ if(TARGET am335x::log_rtt)
     add_subdirectory(uart_cli)
     add_subdirectory(sd_blocks)
     add_subdirectory(i2c_eeprom)
-    add_subdirectory(usb1_device_info)
 
     # FatFs must be vendored under thirdparty/ff16. See sd_fatfs/README.md.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/ff16/source/ff.c")

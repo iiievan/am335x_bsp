@@ -9,6 +9,17 @@
 | [`examples/`](examples/) | Загрузчик, примеры периферии и FreeRTOS. README каждого примера описывает подключение, сборку, запуск и ожидаемый результат |
 | [`tools/`](tools/) | Инициализация DDR для J-Link, упаковка образов, подготовка microSD, конфигурации OpenOCD и скрипты для регистров и пинов |
 
+## Инициализация примеров
+
+Общие профили находятся в [examples/common/board_init](examples/common/board_init/).
+
+| Профиль | Примеры | Память и старт |
+|---|---|---|
+| Boot | Bootloader, DDR Lab | Старт из SRAM и инициализация DDR |
+| FreeRTOS | FreeRTOS | Векторы и обработчики FreeRTOS, MMU и кэш |
+| Baremetal | EDMA, UART CLI, UART DMA, SD Blocks, SD FatFs | MMU и кэш, выбранная примером периферия |
+| PIO | I²C EEPROM, HDMI Bars, USB1 Device Info | Старт с готовой DDR. I²C EEPROM запускается без MMU, HDMI включает MMU с выключенным D-cache для LCDC DMA, USB включает MMU и D-cache для DDR |
+
 ## Инструменты
 
 - **Сборка** — [Arm GNU Toolchain 14.3.Rel1](https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads)
@@ -75,7 +86,7 @@
 | [microSD, FatFs](examples/sd_fatfs/README.md) | `am335x_sd_fatfs` | Работа с FAT и exFAT |
 | [UART CLI](examples/uart_cli/README.md) | `am335x_uart_cli` | Терминал и тесты UART0 |
 | [UART DMA](examples/uart_dma/README.md) | `am335x_uart_dma` | Эхо UART0 через EDMA |
-| [USB1 Device Info](examples/usb1_device_info/README.md) | `am335x_usb1_device_info` | USB Host PIO, чтение Device Descriptor и поиск HID Interrupt IN тача MPI7002 по Configuration Descriptor через EP0 |
+| [USB1 Device Info](examples/usb1_device_info/README.md) | `am335x_usb1_device_info` | USB Host PIO, дескрипторы через EP0 и чтение координат MPI7002 через Interrupt IN |
 
 ## Документация и инструменты разработки
 

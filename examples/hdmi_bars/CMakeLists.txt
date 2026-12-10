@@ -27,10 +27,9 @@ endif()
 
 add_am335x_firmware(${HDMI_BARS_TARGET}
         LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/../common/baremetal_runtime/am335x_baremetal.ld"
-        # Reuse the DDR, timer, vector table and IRQ setup tested by i2c_eeprom.
-        SOURCES ../i2c_eeprom/src/init.cpp src/main.cpp
+        SOURCES src/main.cpp
         LIBRARIES am335x::bsp am335x::baremetal_runtime ${hdmi_log_lib}
-        COMPILE_DEFINITIONS AM335X_BAREMETAL=1 AM335X_BAREMETAL_FLAT_MMU=1
+        COMPILE_DEFINITIONS AM335X_BAREMETAL=1
             AM335X_BAREMETAL_LOG_RTT=${hdmi_log_rtt}
             AM335X_BAREMETAL_LOG_UART=${hdmi_log_uart}
             AM335X_HDMI_EDID_HEX=$<BOOL:${AM335X_HDMI_EDID_HEX}>
@@ -39,3 +38,5 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm
     # Board startup runs before the MMU is enabled.
     target_compile_options(${HDMI_BARS_TARGET} PRIVATE -mno-unaligned-access)
 endif()
+
+am335x_use_board_init(${HDMI_BARS_TARGET} PioInit)

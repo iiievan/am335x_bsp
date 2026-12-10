@@ -2,23 +2,23 @@
 
 Первый пример USB1 Host для тача MPI7002 с VID:PID `0483:5750`.
 Приложение читает Device Descriptor и Configuration Descriptor через `EP0`
-в PIO через FIFO и выводит параметры HID-интерфейсов и точек `Interrupt IN`
-в RTT и UART0. Успешная проверка заканчивается строкой
-`MPI7002 Configuration Descriptor OK`.
+в PIO через FIFO, активирует USB-конфигурацию и читает HID Report Descriptor.
+Затем опрашивает `Interrupt IN` и выводит координаты MPI7002 в выбранный
+канал журнала. Для лабораторного прогона используется Debug и RTT.
 
 ## Подключение и запуск
 
 1. Запитай BBB через разъём DC 5 В. Соедини USB-порт тача MPI7002 с
    полноразмерным **USB1 Type-A** на BBB кабелем с линиями данных. Для этого
    теста достаточно USB-подключения панели.
-2. Открой **RTT Terminal**, канал 0, в Ozone и терминал **UART0 115200, 8N1,
-   flow control None**. Для одного лога достаточно любого канала. Приложение
-   отправляет сообщения одновременно в оба. Для UART0 нужен адаптер USB–TTL
-   3,3 В. Подключи его GND к J1.1, а RX к J1.5 на BBB. Провод питания адаптера
+2. Открой **RTT Terminal**, канал 0, в Ozone. Для `AM335X_USB1_LOG=UART0`
+   или `BOTH` используй UART0 115200, 8N1, flow control None. Подключи GND
+   адаптера USB–TTL 3,3 В к J1.1, а RX к J1.5 на BBB. Провод питания адаптера
    оставь свободным. [Распиновка J1 и разъёмы BBB](https://docs.beagleboard.org/boards/beaglebone/black/ch07.html).
 3. Запусти приложение. После строки `VBUS valid` оно ждёт подключения до
-   15 секунд. Можно подключить панель до включения платы. Для повторного
-   измерения запусти приложение заново.
+   15 секунд. Можно подключить панель до включения платы. После строки
+   `Waiting for MPI7002 touch reports` коснись четырёх углов, проведи пальцем
+   и отпусти. Для повторного подключения запусти пример заново.
 
 | Способ | Что использовать |
 |---|---|
@@ -30,8 +30,11 @@
 или **AM335x RelWithDebInfo**, затем цель `am335x_usb1_device_info`.
 В Debug получишь ELF. В Release и RelWithDebInfo CMake упакует пару файлов
 для microSD. RelWithDebInfo также оставляет ELF с символами.
-Нужен включённый `AM335X_BSP_ENABLE_RTT_BACKEND`.
-[Общие инструкции по сборке](../../START_HERE.md).
+| Параметр CMake | По умолчанию | Назначение |
+|---|---|---|
+| `AM335X_USB1_LOG` | `RTT` при включённом RTT-бэкенде, иначе `UART0` | Канал `RTT`, `UART0` или `BOTH` |
+| `AM335X_USB1_TOUCH_RAW` | `ON` | Добавлять сырые байты к строке с разобранными полями |
+| `AM335X_USB1_DCACHE` | `ON` | D-cache для DDR. При `OFF` сохраняется плоская карта MMU с выключенным D-cache |
 
 Для сборки из командной строки доступны готовые пары пресетов.
 
@@ -52,21 +55,29 @@
 | `SET_ADDRESS(1)` со статусом IN, затем `GET_DESCRIPTOR(Device)` по адресу 1, длина 18 | `Device descriptor: VID:PID=0483:5750` и строка с сырыми байтами |
 | `GET_DESCRIPTOR(Configuration)`, индекс 0, сначала 9 байт, затем `wTotalLength` | `Configuration Descriptor` с полями `bNumInterfaces` и `bConfigurationValue` |
 | Разбор конфигурации MPI7002 | `MPI7002 HID` с номером интерфейса, альтернативной настройкой и длиной Report Descriptor, затем `MPI7002 Interrupt IN` с `bEndpointAddress`, `wMaxPacketSize` и `bInterval` |
+| `SET_CONFIGURATION` с `bConfigurationValue` в `wValue`, статус IN | `SET_CONFIGURATION(1) OK` |
+| `GET_DESCRIPTOR(Report)` с получателем Interface, `wValue=0x2200` и номером интерфейса в `wIndex` | `GET_DESCRIPTOR(Report) interface=0 length=124`, затем строки `HID Report Descriptor [0000]` и далее по смещениям |
+| Настройка FIFO и периодического приёма на локальном RX EP1 | `Interrupt IN 0x81 -> local RX EP1, max=16 interval=1 frame(s)`, затем `Waiting for MPI7002 touch reports` |
+| Чтение входных пакетов и разбор Report ID 1 | `[touch] rid=1 tip=… id=… x=… y=… pressure=… scan_ticks=… contacts=…` |
 
-`HostPort` выполняет обмен через EP0 и передаёт считанные байты классу
-[`Mpi7002`](../../src/drivers/touch_sensors/Mpi7002.hpp). Пример отводит
-под конфигурацию до 1024 байт. Драйвер проверяет границы дескрипторов и
-показывает объявленные HID-точки `Interrupt IN` с привязкой к интерфейсу.
-Если HID-интерфейсов несколько, назначение каждого уточним по его Report Descriptor.
-Следующий этап — `SET_CONFIGURATION`, чтение Report Descriptor и приём
-репортов касаний.
+`Usb1HostPort` выполняет обмен через EP0. `DeviceEnumerator` передаёт
+считанную конфигурацию классу [`Mpi7002`](../../src/drivers/touch_sensors/Mpi7002.hpp),
+который проверяет границы дескрипторов и связывает точки `Interrupt IN` с
+интерфейсами. Номер интерфейса, длина Report Descriptor и параметры точки
+берутся из дескрипторов панели с `bAlternateSetting=0`. Перед опросом
+`Mpi7002` сверяет все 124 байта с дескриптором, считанным на BBB.
+`TouchReport` разбирает 11-байтовые входные пакеты с Report ID 1.
+X и Y выводятся в логических единицах панели (`0…1024` и `0…600`), один
+тик `scan_ticks` равен 100 мкс. `tip=1` означает касание, `tip=0` — отсутствие
+касания в записи данного контакта.
 
 При запуске код опрашивает `IRQSTATRAW1` USB1 и подтверждает события
 подключения и отключения записью единиц в `IRQSTAT1`. Линия USBINT1 в AINTC
 замаскирована. На каждую стадию EP0 отведено до 500 мс. При ошибке в журнале
 видны стадия, причина и снимки `IRQ0`, `IRQ1`, `DEVCTL`, `POWER`,
-`DRVVBUS`, `CSR0`, `MODE` и `UTMI`. После успешного прогона сессия
-Host остаётся активной.
+`DRVVBUS`, `CSR0`, `MODE` и `UTMI`. После перечисления порт опрашивает
+`HOST_RXCSR` и читает FIFO до отключения устройства или ошибки. Пока панель
+отвечает NAK, опрос продолжается без сообщений об ошибке.
 
 ## Диагностика VBUS и холодный запуск
 
@@ -115,14 +126,24 @@ MUSB лимит для USB1 увеличили до **трёх перезапу�
 Для проверки запусти Debug через Ozone или запиши пару `MLO` и
 `APP.BIN` на microSD. Запитай BBB через DC 5 В, дождись `VBUS valid`
 и подключи тач в пределах 15 секунд. Сообщение `EP0 probe OK` подтверждает
-чтение Device Descriptor. После него ищи `MPI7002 Configuration Descriptor OK`
-и параметры HID в RTT или UART0.
+чтение Device Descriptor. После него ищи `MPI7002 Configuration Descriptor OK`,
+`SET_CONFIGURATION(1) OK`, дамп HID Report Descriptor и строки `[touch]`
+в выбранном канале журнала.
 
 Регистры описаны в [USB.hpp](../../src/regs/USB.hpp).
 Последовательности SETUP, DATA IN и STATUS приведены в
 [TI AM335x TRM, §16.2.8.2](https://www.ti.com/lit/ug/spruh73q/spruh73q.pdf#page=2587).
 
 ## Проверка на BBB Rev C
+
+С панелью, подключённой до запуска, `GET_DESCRIPTOR(Configuration)` прошёл
+в Debug, RelWithDebInfo и Release с microSD. Во всех трёх прогонах считано
+34 байта, `bConfigurationValue=1`, HID-интерфейс 0 с `bAlternateSetting=0`.
+Панель объявила `Interrupt IN 0x81`, `wMaxPacketSize=16`, `bInterval=1`
+и длину Report Descriptor 124 байта. При `bMaxPacketSize0=64` ожидаемый
+ответ на `GET_DESCRIPTOR(Report)` занимает два пакета данных, 64 и 60 байт.
+Полные 124 байта Report Descriptor также считаны на BBB в Debug.
+Опрос `0x81` с касанием и отпусканием проверен на модели MUSB.
 
 Ниже приведены фрагменты трёх успешных прогонов с MPI7002 до добавления
 чтения Configuration Descriptor. Во всех трёх случаях сработал первый

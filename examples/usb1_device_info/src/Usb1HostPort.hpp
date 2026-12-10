@@ -32,6 +32,15 @@ class Usb1HostPort {
     [[nodiscard]] bool ControlNoData(const SetupPacket& setup) noexcept;
     [[nodiscard]] bool SetDeviceAddress(uint8_t address) noexcept;
 
+    enum class InterruptInResult { kPending, kPacket, kFailed };
+    [[nodiscard]] bool ConfigureInterruptIn(uint8_t device_address,
+                                            uint8_t endpoint_address,
+                                            uint16_t max_packet,
+                                            uint8_t interval) noexcept;
+    [[nodiscard]] InterruptInResult PollInterruptIn(uint8_t* buffer,
+                                                    size_t capacity,
+                                                    size_t& received) noexcept;
+
    private:
     enum class Ep0Phase {
         kSetup,
@@ -75,6 +84,7 @@ class Usb1HostPort {
     REGS::USB::AM335x_USB_WRAP_Type& wrapper_ = *REGS::USB::AM335x_USB1_CTRL;
     REGS::USB::AM335x_MUSB_HOST_Type& core_ = *REGS::USB::AM335x_USB1_CORE;
     Speed speed_ = Speed::kUnknown;
+    uint16_t interrupt_in_max_packet_ = 0;
 };
 
 // RAII session guard: powers down VBUS on scope exit unless explicitly released.

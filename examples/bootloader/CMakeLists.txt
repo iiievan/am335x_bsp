@@ -47,6 +47,8 @@ function(add_am335x_bootloader target from_sd ddr_lab log_uart log_rtt)
                 AM335X_BOOT_LOG_RTT=$<BOOL:${log_rtt}>
                 AM335X_BOOT_LOG_UART=$<BOOL:${log_uart}>)
 
+    am335x_use_board_init(${target} BootInit)
+
     if(ddr_lab)
         target_sources(${target} PRIVATE src/ddr_calibration.cpp)
         # Keep the ELF load segment out of the ROM-reserved bytes below Entry.
