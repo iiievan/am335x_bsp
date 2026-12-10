@@ -1,0 +1,5 @@
+thirdparty/
+src/regs/
+src/hal/pins/am3359_pins.hpp
+cmake_*
+build/

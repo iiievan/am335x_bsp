@@ -46,6 +46,27 @@ function(add_am335x_firmware TARGET)
             SUFFIX ".elf"
             RUNTIME_OUTPUT_DIRECTORY "${elf_dir}")
 
+    set(map_file "${elf_dir}/${TARGET}.map")
+
+    target_link_options(${TARGET} PRIVATE
+            -nostartfiles
+            "-T${FW_LINKER_SCRIPT}"
+            "-Wl,-Map=${map_file}"
+            -Wl,--cref
+            -Wl,-gc-sections
+            -Wl,--print-memory-usage
+            -Wl,--no-warn-rwx-segments
+            -Wl,-e,Entry
+            -Wl,-u,Entry
+            -Wl,-u,__aeabi_uidiv
+            -Wl,-u,__aeabi_idiv
+            -lc
+            -lgcc
+    )
+
+    set_property(TARGET ${TARGET} APPEND
+                 PROPERTY ADDITIONAL_CLEAN_FILES "${map_file}")
+
     target_link_libraries(${TARGET} PRIVATE ${FW_LIBRARIES})
 
     target_include_directories(${TARGET} PRIVATE ${FW_INCLUDE_DIRECTORIES})

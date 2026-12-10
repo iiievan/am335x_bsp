@@ -1,9 +1,8 @@
-#include "init.h"
-#include "log/log.h"
 #include "hal/boards/beaglebone_black.hpp"
 #include "hal/sysTimer.hpp"
+#include "init.h"
+#include "log/log.h"
 #include "log/sinks/UartSink.hpp"
-
 
 #if AM335X_BOOT_FROM_SD
 #include "boot_from_sd.hpp"
@@ -11,15 +10,14 @@
 
 #define TAG "main"
 
-void delay_ms(const uint32_t ms)
-{
+void delay_ms(const uint32_t ms) {
     using namespace HAL::TIMERS;
     const volatile uint32_t start = sys_time.get_ms();
-    while((sys_time.get_ms() - start) < ms);
+    while ((sys_time.get_ms() - start) < ms)
+        ;
 }
 
-int main ()
-{
+int main() {
 #if AM335X_BOOT_LOG_UART
     // Registered before init_board, but silent until UART0 enters POLLING.
     // Lifetime covers board initialization and the entire foreground loop.
@@ -29,23 +27,20 @@ int main ()
 
     init_sts = init_board();
 
-    if (!init_sts)
-    {
+    if (!init_sts) {
         LOG_E(TAG, "Board initialization failed!");
-        while (1);
+        while (1)
+            ;
     }
 
     LOG_I(TAG, "Board initialization succeeded");
 #if AM335X_BOOT_LOG_UART
     if (!uart_log.registered())
         LOG_E("LOG_TEST", "UART sink registration failed");
-    else
-    {
-        LOG_I("LOG_TEST", "Outputs RTT=%u UART=1; record 1/2",
-              unsigned(AM335X_BOOT_LOG_RTT));
+    else {
+        LOG_I("LOG_TEST", "Outputs RTT=%u UART=1; record 1/2", unsigned(AM335X_BOOT_LOG_RTT));
         delay_ms(10u);
-        LOG_I("LOG_TEST", "Outputs RTT=%u UART=1; record 2/2",
-              unsigned(AM335X_BOOT_LOG_RTT));
+        LOG_I("LOG_TEST", "Outputs RTT=%u UART=1; record 2/2", unsigned(AM335X_BOOT_LOG_RTT));
     }
 #endif
 
@@ -55,11 +50,9 @@ int main ()
 #endif
 
     uint8_t counter = 0;
-    while(true)
-    {
+    while (true) {
         delay_ms(150);
-        switch (counter)
-        {
+        switch (counter) {
             case 0:
                 Board::USR0.toggle();
                 counter++;
@@ -82,5 +75,5 @@ int main ()
         }
     }
 
-    return(0);
+    return (0);
 }

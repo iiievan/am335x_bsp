@@ -11,4 +11,4 @@ void edma_test(void);
 }
 #endif
 
-#endif //EDMA_TEST_H
+#endif  // EDMA_TEST_H

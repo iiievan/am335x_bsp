@@ -5,10 +5,10 @@
 extern "C" {
 #endif
 
-    bool init_board(void);
+bool init_board(void);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // UART_CLI_INIT_H
+#endif  // UART_CLI_INIT_H

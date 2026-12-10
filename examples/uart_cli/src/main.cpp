@@ -1,15 +1,13 @@
-#include "init.h"
 #include "hal/boards/beaglebone_black.hpp"
+#include "init.h"
 #include "log/log.h"
 #include "shell/shell.hpp"
 #include "tests/uart_tests.hpp"
 
 #define TAG "uart_cli"
 
-int main()
-{
-    if (!init_board())
-    {
+int main() {
+    if (!init_board()) {
         LOG_E(TAG, "Board initialization failed");
         while (true)
             __asm volatile("wfi");

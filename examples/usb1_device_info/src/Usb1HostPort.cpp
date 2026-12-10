@@ -1,0 +1,620 @@
+#include "Usb1HostPort.hpp"
+
+#include "Am335xUsb1Defs.hpp"
+#include "Time.hpp"
+#include "hal/INTC.hpp"
+#include "log/log.h"
+
+namespace usb1_example {
+namespace {
+
+using namespace REGS::USB;
+using namespace REGS::CONTROL_MODULE;
+using namespace REGS::PRCM;
+using hw::ControlModuleUsb1;
+using hw::HostCsr0;
+using hw::PortConfig;
+using hw::VbusThreshold;
+using hw::WrapperIrq0;
+using hw::WrapperIrq1;
+
+constexpr char kTag[] = "usb1";
+
+// Tracks attach/detach edges and live DEVCTL line-speed state across cable bounce
+// and post-VBUS-fault session restarts where CONNECT edge IRQ may already be latched.
+class AttachTracker {
+   public:
+    AttachTracker(bool scan_live_state, bool settle_vbus, uint32_t vbus_valid_at_ms) noexcept
+        : scan_live_state_(scan_live_state),
+          settle_vbus_(settle_vbus),
+          vbus_valid_at_ms_(vbus_valid_at_ms) {}
+
+    void OnAttachEdge(uint32_t changes, const MUSB_DEVCTL_reg_t& devctl) noexcept {
+        // Both edges can latch during contact bounce; fall back to live line flags then.
+        connected_by_event_ =
+            (changes == WrapperIrq1::kConnect) ||
+            (changes == WrapperIrq1::kAttachEvents && (devctl.b.FSDEV || devctl.b.LSDEV));
+        wait_for_idle_ = !connected_by_event_;
+        line_speed_ = Speed::kUnknown;
+        attached_at_ms_ = NowMs();
+    }
+
+    void SampleLiveLineState(const MUSB_DEVCTL_reg_t& devctl, bool valid_host) noexcept {
+        if (!scan_live_state_ || connected_by_event_) {
+            return;
+        }
+
+        const Speed detected = (valid_host && (devctl.b.FSDEV != devctl.b.LSDEV))
+                                   ? (devctl.b.LSDEV ? Speed::kLow : Speed::kFull)
+                                   : Speed::kUnknown;
+        // Require bus idle after an explicit DISCONNECT before trusting speed flags again.
+        if (detected == Speed::kUnknown) {
+            wait_for_idle_ = false;
+        }
+
+        const Speed candidate = wait_for_idle_ ? Speed::kUnknown : detected;
+        if (candidate != line_speed_) {
+            line_speed_ = candidate;
+            attached_at_ms_ = NowMs();
+        }
+    }
+
+    [[nodiscard]] bool IsDebounced() const noexcept {
+        if (!connected_by_event_ && line_speed_ == Speed::kUnknown) {
+            return false;
+        }
+        const uint32_t now = NowMs();
+        const bool debounce_ok = (now - attached_at_ms_) >= PortConfig::kAttachDebounceMs;
+        const bool settle_ok =
+            !settle_vbus_ || ((now - vbus_valid_at_ms_) >= PortConfig::kVbusRecoveryStableMs);
+        return debounce_ok && settle_ok;
+    }
+
+    [[nodiscard]] bool connected_by_event() const noexcept { return connected_by_event_; }
+
+   private:
+    bool scan_live_state_;
+    bool settle_vbus_;
+    uint32_t vbus_valid_at_ms_;
+    bool connected_by_event_ = false;
+    bool wait_for_idle_ = false;
+    Speed line_speed_ = Speed::kUnknown;
+    uint32_t attached_at_ms_ = 0;
+};
+
+}  // namespace
+
+const char* Usb1HostPort::PhaseName(Ep0Phase phase) noexcept {
+    switch (phase) {
+        case Ep0Phase::kSetup:
+            return "SETUP";
+        case Ep0Phase::kDataIn:
+            return "DATA IN";
+        case Ep0Phase::kStatusIn:
+            return "STATUS IN";
+        case Ep0Phase::kStatusOut:
+            return "STATUS OUT";
+    }
+    return "?";
+}
+
+const char* Usb1HostPort::PortErrorReason(uint32_t events) noexcept {
+    if (events & WrapperIrq1::kVbusError) {
+        return "VBUS error";
+    }
+    if (events & WrapperIrq1::kBabble) {
+        return "bus babble";
+    }
+    if (events & WrapperIrq1::kDisconnect) {
+        return "device disconnected";
+    }
+    return nullptr;
+}
+
+bool Usb1HostPort::LogPortFailure(const char* reason) const noexcept {
+    LOG_E(kTag,
+          "%s (IRQ0=%08lX IRQ1=%08lX DEVCTL=%02X POWER=%02X "
+          "DRVVBUS=%u CSR0=%04X MODE=%03lX UTMI=%08lX)",
+          reason,
+          static_cast<unsigned long>(wrapper_.IRQSTATRAW0.reg),
+          static_cast<unsigned long>(wrapper_.IRQSTATRAW1.reg),
+          unsigned(core_.DEVCTL.reg),
+          unsigned(core_.POWER.reg),
+          unsigned(wrapper_.STAT.b.DRVVBUS),
+          unsigned(core_.EP0.CSR0.reg),
+          static_cast<unsigned long>(wrapper_.MODE.reg),
+          static_cast<unsigned long>(wrapper_.UTMI.reg));
+    return false;
+}
+
+bool Usb1HostPort::LogEp0Failure(Ep0Phase phase, const char* reason) const noexcept {
+    LOG_E(kTag, "EP0 %s: %s", PhaseName(phase), reason);
+    return LogPortFailure("EP0 transfer failed");
+}
+
+bool Usb1HostPort::IsBusStable(uint32_t duration_ms) const noexcept {
+    return !WaitFor(duration_ms,
+                    [this] { return (wrapper_.IRQSTAT1.reg & WrapperIrq1::kFailureEvents) != 0; });
+}
+
+bool Usb1HostPort::IsVbusValid(const MUSB_DEVCTL_reg_t& devctl) const noexcept {
+    return devctl.b.SESSION && devctl.b.VBUS == VbusThreshold::kValid && wrapper_.STAT.b.DRVVBUS;
+}
+
+bool Usb1HostPort::IsVbusOff() const noexcept {
+    return !wrapper_.STAT.b.DRVVBUS && core_.DEVCTL.b.VBUS < VbusThreshold::kAValid;
+}
+
+Usb1HostPort::ConnectOutcome Usb1HostPort::ClassifyStartupEvents(uint32_t events) const noexcept {
+    if (events & WrapperIrq1::kVbusError) {
+        return ConnectOutcome::kVbusFault;
+    }
+    if (const char* reason = PortErrorReason(events)) {
+        LogPortFailure(reason);
+        return ConnectOutcome::kFailed;
+    }
+    return ConnectOutcome::kReady;
+}
+
+bool Usb1HostPort::Start() noexcept {
+    HAL::INTC::mask_interrupt(REGS::INTC::USB1);
+    if (!EnableClocksAndPhy()) {
+        return false;
+    }
+    return ResetAndStartSession();
+}
+
+void Usb1HostPort::Stop() noexcept {
+    core_.DEVCTL.reg = 0;
+    wrapper_.IRQENABLECLR0.reg = WrapperIrq0::kEp0;
+    wrapper_.IRQENABLECLR1.reg = WrapperIrq1::kPortEvents;
+    speed_ = Speed::kUnknown;
+}
+
+bool Usb1HostPort::EnableClocksAndPhy() noexcept {
+    // The BSP bootloader and Ozone DDR script lock PER DPLL at 960 MHz.
+    // Keep its dedicated USB PHY output running throughout the probe.
+    auto& wkup = *AM335x_CM_WKUP;
+    CLKDCOLDO_DPLL_PER_reg_t phy_clock{};
+    phy_clock.reg = wkup.CLKDCOLDO_DPLL_PER.reg;
+    phy_clock.b.DPLL_CLKDCOLDO_PWDN = 0;
+    phy_clock.b.DPLL_CLKDCOLDO_GATE_CTRL = 1;
+    wkup.CLKDCOLDO_DPLL_PER.reg = phy_clock.reg;
+
+    if (!WaitFor(PortConfig::kClockEnableTimeoutMs, [&wkup] {
+            return wkup.IDLEST_DPLL_PER.b.ST_DPLL_CLK &&
+                   wkup.CLKDCOLDO_DPLL_PER.b.ST_DPLL_CLKDCOLDO;
+        })) {
+        LOG_E(kTag,
+              "USB PHY clock timeout (DPLL=%08lX CLKDCOLDO=%08lX)",
+              static_cast<unsigned long>(wkup.IDLEST_DPLL_PER.reg),
+              static_cast<unsigned long>(wkup.CLKDCOLDO_DPLL_PER.reg));
+        return false;
+    }
+
+    auto& clock = AM335x_CM_PER->USB0_CLKCTRL;  // Shared USBSS clock.
+    clock.b.MODULEMODE = MODULEMODE_ENABLE;
+    if (!WaitFor(PortConfig::kClockEnableTimeoutMs,
+                 [&clock] { return clock.b.IDLEST == IDLEST_FUNC; })) {
+        LOG_E(kTag, "USBSS clock timeout (CLKCTRL=%08lX)", static_cast<unsigned long>(clock.reg));
+        return false;
+    }
+
+    USBSS_SYSCONFIG_reg_t sysconfig{};
+    sysconfig.reg = AM335x_USBSS->SYSCONFIG.reg;
+    sysconfig.b.SOFT_RESET = 0;
+    sysconfig.b.IDLEMODE = 1;  // No-idle during bring-up.
+    sysconfig.b.STANDBY_MODE = 1;
+    sysconfig.b.PHY1_UTMI_EN_N = 0;
+    sysconfig.b.USB1_OCP_EN_N = 0;
+    AM335x_USBSS->SYSCONFIG.reg = sysconfig.reg;
+
+    auto& control = *AM335x_CONTROL_MODULE;
+    conf_module_pin_reg_t pad{};
+    pad.b.mode = PINMODE_0;  // USB1_DRVVBUS to the board's VBUS switch.
+    pad.b.puden = PULL_DISABLED;
+    control.conf_usb1_drvvbus.reg = pad.reg;
+
+    usb_ctrl1_reg_t phy{};
+    phy.reg =
+        (control.usb_ctrl1.reg & ControlModuleUsb1::kPreserveMask) | ControlModuleUsb1::kWriteKey;
+    phy.b.cm_pwrdn = 0;
+    phy.b.otg_pwrdn = 0;
+    phy.b.gpiomode = 0;
+    phy.b.otgvdet_en = 1;
+    phy.b.otgsessenden = 1;
+    control.usb_ctrl1.reg = phy.reg;
+
+    DelayMs(PortConfig::kPhyStabilizeDelayMs);
+    return true;
+}
+
+bool Usb1HostPort::ResetAndStartSession() noexcept {
+    speed_ = Speed::kUnknown;
+
+    USB_WRAP_CTRL_reg_t reset{};
+    reset.b.SOFT_RESET_ISOLATION = 1;
+    reset.b.SOFT_RESET = 1;
+    wrapper_.CTRL.reg = reset.reg;
+
+    if (!WaitFor(PortConfig::kWrapperResetTimeoutMs, [this] {
+            USB_WRAP_CTRL_reg_t ctrl{};
+            ctrl.reg = wrapper_.CTRL.reg;
+            return !ctrl.b.SOFT_RESET && !ctrl.b.SOFT_RESET_ISOLATION;
+        })) {
+        LOG_E(kTag,
+              "USB1 wrapper reset timeout (CTRL=%08lX)",
+              static_cast<unsigned long>(wrapper_.CTRL.reg));
+        return false;
+    }
+
+    USB_WRAP_MODE_reg_t mode{};
+    mode.b.IDDIG_MUX = 1;
+    mode.b.IDDIG = 0;  // Force the A-role before starting the session.
+    wrapper_.MODE.reg = mode.reg;
+
+    USB_WRAP_UTMI_reg_t utmi{};
+    utmi.reg = wrapper_.UTMI.reg;
+    utmi.b.OTGDISABLE = 0;     // Required by the AM335x MUSB integration in Host mode.
+    utmi.b.VBUSVLDEXTSEL = 0;  // Sample the BBB VBUS sense input.
+    wrapper_.UTMI.reg = utmi.reg;
+
+    wrapper_.IRQENABLECLR0.reg = WrapperIrq0::kAllSources;
+    wrapper_.IRQENABLECLR1.reg = WrapperIrq1::kAllSources;
+    wrapper_.IRQSTAT0.reg = WrapperIrq0::kAllSources;
+    wrapper_.IRQSTAT1.reg = WrapperIrq1::kAllSources;
+
+    core_.INTRTXE.reg = WrapperIrq0::kEp0;
+    core_.INTRRXE.reg = 0;
+    core_.INTRUSBE.reg = WrapperIrq1::kPortEvents;
+    wrapper_.IRQENABLESET0.reg = WrapperIrq0::kEp0;
+    wrapper_.IRQENABLESET1.reg = WrapperIrq1::kPortEvents;
+
+    // AINTC keeps USBINT1 masked. Poll raw bus events during startup.
+    MUSB_POWER_reg_t power{};
+    power.b.HSENABLE = 1;
+    core_.POWER.reg = power.reg;
+
+    core_.TARGET0.TXFUNCADDR.reg = 0;
+    core_.TARGET0.TXHUBADDR.reg = 0;
+    core_.TARGET0.TXHUBPORT.reg = 0;
+    core_.EP0.NAKLIMIT0.reg = 0;  // The software timeout applies at every speed.
+
+    MUSB_DEVCTL_reg_t session{};
+    session.b.SESSION = 1;
+    core_.DEVCTL.reg = session.reg;
+    return true;
+}
+
+bool Usb1HostPort::RestartSession(const char* reason, unsigned attempt, unsigned limit) noexcept {
+    LOG_W(kTag,
+          "%s (DEVCTL=%02X IRQ1=%08lX DRVVBUS=%u), restarting session %u/%u",
+          reason,
+          unsigned(core_.DEVCTL.reg),
+          static_cast<unsigned long>(wrapper_.IRQSTATRAW1.reg),
+          unsigned(wrapper_.STAT.b.DRVVBUS),
+          attempt,
+          limit);
+    Stop();
+
+    if (!WaitFor(PortConfig::kVbusFallTimeoutMs, [this] { return IsVbusOff(); })) {
+        return LogPortFailure("USB1 VBUS did not fall before session restart");
+    }
+    DelayMs(PortConfig::kVbusOffDelayMs);
+    if (!IsVbusOff()) {
+        return LogPortFailure("USB1 VBUS rose with the session stopped");
+    }
+    return ResetAndStartSession();
+}
+
+Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_cause,
+                                                         uint32_t vbus_valid_at_ms) noexcept {
+    const bool settle_vbus = (restart_cause == ConnectOutcome::kVbusFault);
+    AttachTracker tracker(restart_cause != ConnectOutcome::kReady, settle_vbus, vbus_valid_at_ms);
+    bool power_lost = false;
+
+    const bool done = WaitFor(PortConfig::kConnectTimeoutMs, [&] {
+        const uint32_t events = wrapper_.IRQSTATRAW1.reg;
+        if (events & WrapperIrq1::kBusErrors) {
+            return true;
+        }
+
+        MUSB_DEVCTL_reg_t device{};
+        device.reg = core_.DEVCTL.reg;
+        if (settle_vbus && !IsVbusValid(device)) {
+            power_lost = true;
+            return true;
+        }
+
+        const uint32_t changes = events & WrapperIrq1::kAttachEvents;
+        if (changes) {
+            wrapper_.IRQSTAT1.reg = changes;
+            tracker.OnAttachEdge(changes, device);
+        }
+
+        const bool valid_host = device.b.HOSTMODE && !device.b.BDEVICE && IsVbusValid(device);
+        tracker.SampleLiveLineState(device, valid_host);
+        return tracker.IsDebounced();
+    });
+
+    const ConnectOutcome status =
+        ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors);
+    if (status != ConnectOutcome::kReady) {
+        return status;
+    }
+    if (power_lost) {
+        return ConnectOutcome::kVbusFault;
+    }
+    if (!done) {
+        LogPortFailure("USB1 attach timeout (15 s)");
+        return ConnectOutcome::kFailed;
+    }
+    if (!tracker.connected_by_event()) {
+        LOG_I(kTag,
+              "USB1 attach confirmed by stable DEVCTL=%02X after session restart",
+              unsigned(core_.DEVCTL.reg));
+    }
+    if (settle_vbus) {
+        LOG_I(kTag,
+              "USB1 VBUS stable for %lu ms after recovery",
+              static_cast<unsigned long>(PortConfig::kVbusRecoveryStableMs));
+    }
+    return ConnectOutcome::kReady;
+}
+
+Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(
+    ConnectOutcome restart_cause) noexcept {
+    LOG_I(kTag,
+          "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX)",
+          static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
+          static_cast<unsigned long>(wrapper_.REV.reg),
+          static_cast<unsigned long>(wrapper_.MODE.reg));
+
+    const bool vbus_responded = WaitFor(PortConfig::kVbusRiseTimeoutMs, [this] {
+        return (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors) ||
+               (wrapper_.STAT.b.DRVVBUS && core_.DEVCTL.b.VBUS == VbusThreshold::kValid);
+    });
+
+    const ConnectOutcome startup =
+        ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors);
+    if (startup != ConnectOutcome::kReady) {
+        return startup;
+    }
+    if (!vbus_responded) {
+        LogPortFailure("USB1 VBUS did not reach valid state");
+        return ConnectOutcome::kFailed;
+    }
+
+    const uint32_t vbus_valid_at_ms = NowMs();
+    LOG_I(kTag,
+          "VBUS valid, DRVVBUS=%u; waiting for attach (15 s)",
+          unsigned(wrapper_.STAT.b.DRVVBUS));
+
+    const ConnectOutcome attach = WaitForAttach(restart_cause, vbus_valid_at_ms);
+    if (attach != ConnectOutcome::kReady) {
+        return attach;
+    }
+
+    // CONNECT may be latched before the sampled role is ready for bus reset.
+    (void)WaitFor(PortConfig::kHostModeTimeoutMs, [this] {
+        MUSB_DEVCTL_reg_t state{};
+        state.reg = core_.DEVCTL.reg;
+        return state.b.HOSTMODE || !IsVbusValid(state) ||
+               (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents);
+    });
+
+    const ConnectOutcome host =
+        ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents);
+    if (host != ConnectOutcome::kReady) {
+        return host;
+    }
+
+    MUSB_DEVCTL_reg_t state{};
+    state.reg = core_.DEVCTL.reg;
+    if (!IsVbusValid(state)) {
+        return ConnectOutcome::kVbusFault;
+    }
+    return state.b.HOSTMODE ? ConnectOutcome::kReady : ConnectOutcome::kHostModeTimeout;
+}
+
+Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus() noexcept {
+    MUSB_POWER_reg_t power{};
+    power.reg = core_.POWER.reg;
+    power.b.RESET = 1;
+    core_.POWER.reg = power.reg;
+
+    const bool reset_complete = IsBusStable(PortConfig::kResetHoldMs);
+    power.b.RESET = 0;
+    core_.POWER.reg = power.reg;
+
+    if (!reset_complete || !IsBusStable(PortConfig::kResetRecoveryMs)) {
+        if (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kVbusError) {
+            return ConnectOutcome::kVbusFault;
+        }
+        LogPortFailure("USB1 bus event during reset/recovery");
+        return ConnectOutcome::kFailed;
+    }
+
+    MUSB_DEVCTL_reg_t devctl{};
+    devctl.reg = core_.DEVCTL.reg;
+    if (!IsVbusValid(devctl)) {
+        return ConnectOutcome::kVbusFault;
+    }
+    if (!devctl.b.HOSTMODE) {
+        LogPortFailure("USB1 lost HOSTMODE during reset/recovery");
+        return ConnectOutcome::kFailed;
+    }
+
+    speed_ =
+        core_.POWER.b.HSMODE
+            ? Speed::kHigh
+            : (devctl.b.LSDEV ? Speed::kLow : (devctl.b.FSDEV ? Speed::kFull : Speed::kUnknown));
+    if (speed_ == Speed::kUnknown) {
+        LogPortFailure("USB1 could not determine device speed");
+        return ConnectOutcome::kFailed;
+    }
+
+    MUSB_TYPE0_reg_t type{};
+    type.b.SPEED = static_cast<uint8_t>(speed_);
+    core_.EP0.TYPE0.reg = type.reg;
+
+    LOG_I(kTag,
+          "Device attached, reset complete, %s (DEVCTL=%02X POWER=%02X)",
+          SpeedName(speed_),
+          unsigned(devctl.reg),
+          unsigned(core_.POWER.reg));
+    return ConnectOutcome::kReady;
+}
+
+bool Usb1HostPort::Connect() noexcept {
+    ConnectOutcome restart_cause = ConnectOutcome::kReady;
+    unsigned vbus_restarts = 0;
+
+    for (;;) {
+        ConnectOutcome outcome = WaitForConnection(restart_cause);
+        if (outcome == ConnectOutcome::kReady) {
+            outcome = ResetBus();
+        }
+        if (outcome == ConnectOutcome::kReady) {
+            return true;
+        }
+        if (outcome == ConnectOutcome::kFailed) {
+            return false;
+        }
+
+        if (outcome == ConnectOutcome::kVbusFault) {
+            if (vbus_restarts == PortConfig::kMaxVbusRestarts) {
+                return LogPortFailure("USB1 VBUS fault; recovery attempts exhausted");
+            }
+            ++vbus_restarts;
+            if (!RestartSession("USB1 VBUS fault before EP0",
+                                vbus_restarts,
+                                PortConfig::kMaxVbusRestarts)) {
+                return false;
+            }
+        } else {
+            if (restart_cause != ConnectOutcome::kReady) {
+                return LogPortFailure("USB1 HOSTMODE timeout after session restart");
+            }
+            if (!RestartSession("USB1 HOSTMODE timeout", 1, 1)) {
+                return false;
+            }
+        }
+        restart_cause = outcome;
+    }
+}
+
+bool Usb1HostPort::WaitEp0Phase(Ep0Phase phase, uint16_t command) noexcept {
+    wrapper_.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    core_.EP0.CSR0.reg = static_cast<uint16_t>(command | HostCsr0::kErrorMask);
+
+    uint32_t bus_events = 0;
+    const bool completed = WaitFor(PortConfig::kEp0TimeoutMs, [&] {
+        bus_events = wrapper_.IRQSTAT1.reg & WrapperIrq1::kFailureEvents;
+        return bus_events != 0 || (core_.EP0.CSR0.reg & HostCsr0::kErrorMask) != 0 ||
+               (wrapper_.IRQSTAT0.reg & WrapperIrq0::kEp0) != 0;
+    });
+
+    // Read CSR0 after the wrapper event as well, in case it arrived after the first read.
+    const uint16_t csr = core_.EP0.CSR0.reg;
+    if (const char* reason = PortErrorReason(bus_events | wrapper_.IRQSTAT1.reg)) {
+        return LogEp0Failure(phase, reason);
+    }
+    if (csr & HostCsr0::kRxStall) {
+        return LogEp0Failure(phase, "STALL");
+    }
+    if (csr & HostCsr0::kEp0Error) {
+        return LogEp0Failure(phase, "controller transaction error");
+    }
+    if (csr & HostCsr0::kNakTimeout) {
+        return LogEp0Failure(phase, "NAK limit reached");
+    }
+    if (!completed) {
+        return LogEp0Failure(phase, "500 ms timeout");
+    }
+
+    const bool bad_data_in = (phase == Ep0Phase::kDataIn) && !(csr & HostCsr0::kRxReady);
+    const bool bad_status_in = (phase == Ep0Phase::kStatusIn) && !(csr & HostCsr0::kRxReady) &&
+                               (csr & HostCsr0::kRequestPacket);
+    const bool bad_tx =
+        (phase == Ep0Phase::kSetup || phase == Ep0Phase::kStatusOut) && (csr & HostCsr0::kTxReady);
+    if (bad_data_in || bad_status_in || bad_tx) {
+        return LogEp0Failure(phase, "unexpected CSR0 state");
+    }
+
+    wrapper_.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    return true;
+}
+
+bool Usb1HostPort::SendSetup(const SetupPacket& setup) noexcept {
+    // Write precisely eight bytes. The address of the FIFO port stays fixed.
+    for (const uint8_t byte : setup.ToBytes()) {
+        core_.FIFO[0].reg8 = byte;
+    }
+    return WaitEp0Phase(Ep0Phase::kSetup, HostCsr0::kSetupPacket | HostCsr0::kTxReady);
+}
+
+bool Usb1HostPort::ControlIn(const SetupPacket& setup,
+                             uint8_t* buffer,
+                             size_t length,
+                             uint8_t max_packet,
+                             size_t* bytes_received) noexcept {
+    if (!SendSetup(setup)) {
+        return false;
+    }
+
+    size_t received = 0;
+    while (received < length) {
+        // RequestPacket clears RXPKTRDY for the previous packet after its FIFO is drained.
+        if (!WaitEp0Phase(Ep0Phase::kDataIn, HostCsr0::kRequestPacket)) {
+            return false;
+        }
+        const size_t count = core_.EP0.COUNT0.b.COUNT;
+        if (count > max_packet || count > (length - received)) {
+            return LogEp0Failure(Ep0Phase::kDataIn, "packet length exceeds request or EP0 limit");
+        }
+        for (size_t i = 0; i < count; ++i) {
+            buffer[received++] = core_.FIFO[0].reg8;
+        }
+        if (count < max_packet) {
+            break;
+        }
+    }
+
+    if (!WaitEp0Phase(Ep0Phase::kStatusOut,
+                      HostCsr0::kStatusPacket | HostCsr0::kTxReady | HostCsr0::kDisablePing)) {
+        return false;
+    }
+    core_.EP0.CSR0.reg = 0;
+
+    if (bytes_received != nullptr) {
+        *bytes_received = received;
+    }
+    return true;
+}
+
+bool Usb1HostPort::ControlNoData(const SetupPacket& setup) noexcept {
+    if (!SendSetup(setup) || !WaitEp0Phase(Ep0Phase::kStatusIn,
+                                           HostCsr0::kStatusPacket | HostCsr0::kRequestPacket |
+                                               HostCsr0::kDisablePing)) {
+        return false;
+    }
+    if ((core_.EP0.CSR0.reg & HostCsr0::kRxReady) && core_.EP0.COUNT0.b.COUNT != 0) {
+        return LogEp0Failure(Ep0Phase::kStatusIn, "SET_ADDRESS status was not zero length");
+    }
+    core_.EP0.CSR0.reg = 0;
+    return true;
+}
+
+bool Usb1HostPort::SetDeviceAddress(uint8_t address) noexcept {
+    if (!ControlNoData(SetupPacket::SetAddress(address))) {
+        return false;
+    }
+    if (!IsBusStable(PortConfig::kSetAddressRecoveryMs)) {
+        return LogPortFailure("USB1 bus event after SET_ADDRESS");
+    }
+    core_.TARGET0.TXFUNCADDR.reg = address;  // EP0 uses this for both directions.
+    return true;
+}
+
+}  // namespace usb1_example

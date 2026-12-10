@@ -196,3 +196,55 @@ message(STATUS "  Include: ${CMAKE_CURRENT_SOURCE_DIR}/src")
 message(STATUS "  Build examples: ${AM335X_BSP_BUILD_EXAMPLES}")
 message(STATUS "  RTT log backend: ${AM335X_BSP_ENABLE_RTT_BACKEND}")
 message(STATUS "  Compiled log level: ${BSP_LOG_COMPILED_LEVEL}")
+
+
+file(GLOB VSCODE_LLVM_DIRS "$ENV{USERPROFILE}/.vscode/extensions/ms-vscode.cpptools-*/LLVM/bin")
+file(GLOB CLION_CLANG_DIRS
+    "C:/Program Files/JetBrains/CLion*/bin/clang/win/x64/bin"
+    "C:/Program Files/JetBrains/CLion*/bin/clang/win/bin"
+)
+file(GLOB VS_LLVM_DIRS
+    "C:/Program Files/Microsoft Visual Studio/*/*/VC/Tools/Llvm/x64/bin"
+    "C:/Program Files/Microsoft Visual Studio/*/*/VC/Tools/Llvm/bin"
+)
+
+find_program(CLANG_FORMAT_EXE
+    NAMES clang-format clang-format.exe
+    HINTS
+        ${VSCODE_LLVM_DIRS}
+        ${CLION_CLANG_DIRS}
+        ${VS_LLVM_DIRS}
+        "C:/Program Files/LLVM/bin"
+)
+
+file(GLOB_RECURSE PROJECT_FORMAT_FILES
+    CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_mlo/*.c"
+)
+list(FILTER PROJECT_FORMAT_FILES EXCLUDE REGEX ".*/src/regs/.*|.*/am3359_pins\\.hpp$")
+
+if(CLANG_FORMAT_EXE)
+    message(STATUS "  clang-format: ${CLANG_FORMAT_EXE}")
+    add_custom_target(format
+        COMMAND ${CLANG_FORMAT_EXE} -i -style=file ${PROJECT_FORMAT_FILES}
+        COMMENT "Formatting project C/C++ sources with clang-format"
+        VERBATIM
+    )
+else()
+    add_custom_target(format
+        COMMAND ${CMAKE_COMMAND} -E echo "clang-format.exe not found; pass -DCLANG_FORMAT_EXE=C:/path/to/clang-format.exe"
+        VERBATIM
+    )
+endif()

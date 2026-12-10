@@ -7,14 +7,11 @@
 
 #define TAG "main"
 
-int main()
-{
-    if (!init_board())
-    {
+int main() {
+    if (!init_board()) {
         LOG_E(TAG, "Board initialization failed");
 
-        while (true)
-        {
+        while (true) {
             __asm volatile("wfi");
         }
     }
@@ -27,8 +24,7 @@ int main()
     else
         LOG_E(TAG, "SD block test failed");
 
-    while (true)
-    {
+    while (true) {
         __asm volatile("wfi");
     }
 }
