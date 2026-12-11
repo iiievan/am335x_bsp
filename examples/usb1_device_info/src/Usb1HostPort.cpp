@@ -99,6 +99,71 @@ class AttachTracker {
 
 }  // namespace
 
+struct Usb1HostPort::StartupTrace {
+    void Capture(const char* phase, const Usb1HostPort& port) noexcept {
+#if defined(DEBUG)
+        (void)ReadIrq1(phase, port);
+#else
+        (void)phase;
+        (void)port;
+#endif
+    }
+
+    [[nodiscard]] uint32_t ReadIrq1(const char* phase, const Usb1HostPort& port) noexcept {
+        const auto irq1 = port.wrapper_.IRQSTATRAW1.reg;
+#if defined(DEBUG)
+        // Sample the wrapper before the caller acknowledges any W1C event.
+        if (count_ < kMaxSamples) {
+            samples_[count_++] = {phase,
+                                  NowMs(),
+                                  irq1,
+                                  port.core_.DEVCTL.reg,
+                                  port.core_.POWER.reg,
+                                  port.wrapper_.STAT.b.DRVVBUS};
+        }
+#else
+        (void)phase;
+#endif
+        return irq1;
+    }
+
+    void Print(unsigned attempt) const noexcept {
+#if defined(DEBUG)
+        // Print after the attempt so RTT or UART output cannot stretch the reset pulse.
+        for (unsigned i = 0; i < count_; ++i) {
+            const auto& sample = samples_[i];
+            LOG_D(kTag,
+                  "USB1 attach #%u %s t=%lu ms IRQ1=%08lX DEVCTL=%02X POWER=%02X DRVVBUS=%u",
+                  attempt,
+                  sample.phase,
+                  static_cast<unsigned long>(sample.time_ms),
+                  static_cast<unsigned long>(sample.irq1),
+                  sample.devctl,
+                  sample.power,
+                  sample.drvvbus);
+        }
+#else
+        (void)attempt;
+#endif
+    }
+
+   private:
+#if defined(DEBUG)
+    struct Sample {
+        const char* phase;
+        uint32_t time_ms;
+        uint32_t irq1;
+        unsigned devctl;
+        unsigned power;
+        unsigned drvvbus;
+    };
+
+    static constexpr unsigned kMaxSamples = 6;
+    Sample samples_[kMaxSamples];
+    unsigned count_ = 0;
+#endif
+};
+
 const char* Usb1HostPort::PhaseName(Ep0Phase phase) noexcept {
     switch (phase) {
         case Ep0Phase::kSetup:
@@ -307,7 +372,7 @@ bool Usb1HostPort::ResetAndStartSession() noexcept {
 
     // AINTC keeps USBINT1 masked. Poll raw bus events during startup.
     MUSB_POWER_reg_t power{};
-    power.b.HSENABLE = 1;
+    power.b.HSENABLE = AM335X_USB1_HS_NEGOTIATION != 0;
     core_.POWER.reg = power.reg;
 
     core_.TARGET0.TXFUNCADDR.reg = 0;
@@ -319,10 +384,11 @@ bool Usb1HostPort::ResetAndStartSession() noexcept {
     session.b.SESSION = 1;
     core_.DEVCTL.reg = session.reg;
     LOG_I(kTag,
-          "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX)",
+          "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX HSENABLE=%u)",
           static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
           static_cast<unsigned long>(wrapper_.REV.reg),
-          static_cast<unsigned long>(wrapper_.MODE.reg));
+          static_cast<unsigned long>(wrapper_.MODE.reg),
+          unsigned(core_.POWER.b.HSENABLE));
     return true;
 }
 
@@ -406,7 +472,8 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_
 }
 
 Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome restart_cause,
-                                                             AttachWait wait) noexcept {
+                                                             AttachWait wait,
+                                                             StartupTrace& trace) noexcept {
     const bool vbus_responded = WaitFor(PortConfig::kVbusRiseTimeoutMs, [this] {
         return (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors) ||
                (wrapper_.STAT.b.DRVVBUS && core_.DEVCTL.b.VBUS == VbusThreshold::kValid);
@@ -435,6 +502,7 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome rest
     }
 
     // CONNECT may be latched before the sampled role is ready for bus reset.
+    trace.Capture("WAIT_HOST_MODE begin", *this);
     (void)WaitFor(PortConfig::kHostModeTimeoutMs, [this] {
         MUSB_DEVCTL_reg_t state{};
         state.reg = core_.DEVCTL.reg;
@@ -442,8 +510,8 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome rest
                (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents);
     });
 
-    const ConnectOutcome host =
-        ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents);
+    const auto events = trace.ReadIrq1("WAIT_HOST_MODE end", *this);
+    const ConnectOutcome host = ClassifyStartupEvents(events & WrapperIrq1::kFailureEvents);
     if (host != ConnectOutcome::kReady) {
         return host;
     }
@@ -456,23 +524,28 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome rest
     return state.b.HOSTMODE ? ConnectOutcome::kReady : ConnectOutcome::kHostModeTimeout;
 }
 
-Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus() noexcept {
+Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus(StartupTrace& trace) noexcept {
     MUSB_POWER_reg_t power{};
     power.reg = core_.POWER.reg;
     power.b.RESET = 1;
     core_.POWER.reg = power.reg;
 
+    trace.Capture("RESET_ASSERTED begin", *this);
     const bool reset_complete = IsBusStable(PortConfig::kResetHoldMs);
+    trace.Capture("RESET_ASSERTED end", *this);
     power.b.RESET = 0;
     core_.POWER.reg = power.reg;
 
+    trace.Capture("RESET_DEASSERTED", *this);
     if (!reset_complete || !IsBusStable(PortConfig::kResetRecoveryMs)) {
-        const auto outcome =
-            ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents);
+        const auto events =
+            trace.ReadIrq1(reset_complete ? "RESET_RECOVERY event" : "RESET_ABORT", *this);
+        const auto outcome = ClassifyStartupEvents(events & WrapperIrq1::kFailureEvents);
         if (outcome != ConnectOutcome::kReady) return outcome;
         LogPortFailure("USB1 bus event during reset/recovery");
         return ConnectOutcome::kFailed;
     }
+    trace.Capture("RESET_RECOVERY end", *this);
 
     MUSB_DEVCTL_reg_t devctl{};
     devctl.reg = core_.DEVCTL.reg;
@@ -508,12 +581,15 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus() noexcept {
 bool Usb1HostPort::Connect(AttachWait wait) noexcept {
     ConnectOutcome restart_cause = ConnectOutcome::kReady;
     unsigned vbus_restarts = 0;
+    unsigned attempt = 0;
 
     for (;;) {
-        ConnectOutcome outcome = WaitForConnection(restart_cause, wait);
+        StartupTrace trace;
+        ConnectOutcome outcome = WaitForConnection(restart_cause, wait, trace);
         if (outcome == ConnectOutcome::kReady) {
-            outcome = ResetBus();
+            outcome = ResetBus(trace);
         }
+        trace.Print(++attempt);
         if (outcome == ConnectOutcome::kReady) {
             return true;
         }

@@ -7,7 +7,7 @@ endif()
 set(AM335X_USB1_LOG ${usb1_default_log} CACHE STRING "USB1 log output: RTT, UART0, or BOTH")
 set_property(CACHE AM335X_USB1_LOG PROPERTY STRINGS RTT UART0 BOTH)
 option(AM335X_USB1_TOUCH_RAW "Include raw packets in decoded touch logs" ON)
-option(AM335X_USB1_DCACHE "Use the cached flat MMU map in USB1 PIO" ON)
+option(AM335X_USB1_DCACHE "Use the cached flat MMU map in USB1 PIO" OFF)
 
 set(usb1_log_rtt 0)
 set(usb1_log_uart 0)

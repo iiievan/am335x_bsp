@@ -60,6 +60,8 @@ class Usb1HostPort {
         kFailed,
     };
 
+    struct StartupTrace;
+
     [[nodiscard]] static const char* PhaseName(Ep0Phase phase) noexcept;
     [[nodiscard]] static const char* PortErrorReason(uint32_t events) noexcept;
 
@@ -70,11 +72,12 @@ class Usb1HostPort {
                                       unsigned limit) noexcept;
 
     [[nodiscard]] ConnectOutcome WaitForConnection(ConnectOutcome restart_cause,
-                                                   AttachWait wait) noexcept;
+                                                   AttachWait wait,
+                                                   StartupTrace& trace) noexcept;
     [[nodiscard]] ConnectOutcome WaitForAttach(ConnectOutcome restart_cause,
                                                uint32_t vbus_valid_at_ms,
                                                AttachWait wait) noexcept;
-    [[nodiscard]] ConnectOutcome ResetBus() noexcept;
+    [[nodiscard]] ConnectOutcome ResetBus(StartupTrace& trace) noexcept;
 
     [[nodiscard]] bool IsBusStable(uint32_t duration_ms) const noexcept;
     [[nodiscard]] bool IsVbusValid(const REGS::USB::MUSB_DEVCTL_reg_t& devctl) const noexcept;

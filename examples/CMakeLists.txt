@@ -11,6 +11,8 @@ function(am335x_use_hdmi_display target)
     target_include_directories(${target} PRIVATE "${display_dir}")
 endfunction()
 
+option(AM335X_USB1_HS_NEGOTIATION "Allow USB1 host high-speed negotiation during reset" OFF)
+
 function(am335x_use_usb1_touch target)
     set(touch_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/common/usb1_touch")
     set(host_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/usb1_device_info/src")
@@ -19,6 +21,8 @@ function(am335x_use_usb1_touch target)
         "${host_dir}/Usb1HostPort.cpp"
         "${host_dir}/DeviceEnumerator.cpp")
     target_include_directories(${target} PRIVATE "${touch_dir}" "${host_dir}")
+    target_compile_definitions(${target} PRIVATE
+        AM335X_USB1_HS_NEGOTIATION=$<BOOL:${AM335X_USB1_HS_NEGOTIATION}>)
 endfunction()
 
 if(TARGET am335x::log_rtt)
