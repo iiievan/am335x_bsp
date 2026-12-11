@@ -57,6 +57,12 @@ uint16_t Mpi7002::TouchReport::scan_time_ticks() const noexcept {
     return le16(raw_ + 8);
 }
 
+bool Mpi7002::TouchReport::SameTouchState(const TouchReport& other) const noexcept {
+    return tip() == other.tip() && contact_id() == other.contact_id() &&
+           pressure() == other.pressure() && x() == other.x() && y() == other.y() &&
+           contact_count() == other.contact_count();
+}
+
 void Mpi7002::TouchReport::Log(bool include_raw) const noexcept {
     char hex[3 * kSize]{};
     if (include_raw) {

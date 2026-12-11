@@ -41,25 +41,42 @@ void report(const char* tag, const char* stage, Tda19988& chip, Tda19988::Status
           unsigned(chip.revision()));
 }
 
-bool wait_for_panel(const char* tag, Tda19988& chip) noexcept {
-    const auto start = now_ms();
-    do {
+bool wait_for_panel(const char* tag, Tda19988& chip, EXAMPLES::HdmiAttachWait wait) noexcept {
+    constexpr uint32_t notice_period_ms = 5000;
+    auto notice_at = now_ms();
+    bool announced = false;
+    for (;;) {
         bool hpd = false, rx_sense = false;
-        const auto result = chip.connection(hpd, rx_sense);
+        auto result = chip.connection(hpd, rx_sense);
         if (result != Tda19988::Status::Ok) {
             report(tag, "HPD", chip, result);
             return false;
         }
         if (hpd) {
-            LOG_I(tag, "HPD=1 RX_SENSE=%u", unsigned(rx_sense));
             wait_ms(110);  // Allow the sink to make DDC available after HPD.
-            return true;
+            result = chip.connection(hpd, rx_sense);
+            if (result != Tda19988::Status::Ok) {
+                report(tag, "HPD", chip, result);
+                return false;
+            }
+            if (hpd) {
+                LOG_I(tag, "HPD=1 RX_SENSE=%u", unsigned(rx_sense));
+                return true;
+            }
+        }
+        const auto now = now_ms();
+        if (wait == EXAMPLES::HdmiAttachWait::kFiveSeconds) {
+            if (now - notice_at >= notice_period_ms) {
+                LOG_W(tag, "HPD=0 after 5 seconds; connect and power the HMI panel, then restart");
+                return false;
+            }
+        } else if (!announced || now - notice_at >= notice_period_ms) {
+            LOG_W(tag, "HPD=0 RX_SENSE=%u; waiting for a powered HDMI panel", unsigned(rx_sense));
+            notice_at = now;
+            announced = true;
         }
         wait_ms(50);
-    } while (now_ms() - start < 5000);
-
-    LOG_W(tag, "HPD=0 after 5 seconds; connect and power the HMI panel, then restart");
-    return false;
+    }
 }
 
 void dump_edid(const char* tag, unsigned block, const uint8_t (&data)[Edid::block_size]) noexcept {
@@ -129,7 +146,8 @@ bool EXAMPLES::StartHdmiDisplay(const char* tag,
                                 size_t capacity,
                                 PaintFrame& paint,
                                 HAL::VIDEO::Mode& active_mode,
-                                bool dump_edid_hex) noexcept {
+                                bool dump_edid_hex,
+                                HdmiAttachWait wait) noexcept {
     Board::configure_i2c0_pins();
     HAL::I2C::Master bus{REGS::I2C::AM335x_I2C_0_BASE};
     const auto i2c = bus.init();
@@ -150,7 +168,8 @@ bool EXAMPLES::StartHdmiDisplay(const char* tag,
           unsigned(chip.initial_enable()));
 
     Edid edid;
-    if (!wait_for_panel(tag, chip) || !probe_edid(tag, chip, edid, dump_edid_hex)) return false;
+    if (!wait_for_panel(tag, chip, wait) || !probe_edid(tag, chip, edid, dump_edid_hex))
+        return false;
     const auto mode = edid.best_mode();
     if (!supported(mode)) {
         LOG_E(tag, "No supported progressive timing advertised by the panel");

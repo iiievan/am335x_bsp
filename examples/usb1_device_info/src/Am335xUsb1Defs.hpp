@@ -60,7 +60,7 @@ struct PortConfig {
     static constexpr uint32_t kPhyStabilizeDelayMs = 2;
 
     static constexpr uint32_t kConnectTimeoutMs = 15'000;
-    static constexpr uint32_t kAttachDebounceMs = 100;
+    static constexpr uint32_t kAttachDebounceMs = 250;
     static constexpr uint32_t kHostModeTimeoutMs = 1'000;
 
     static constexpr uint32_t kVbusRiseTimeoutMs = 150;

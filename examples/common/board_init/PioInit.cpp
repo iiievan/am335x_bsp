@@ -130,21 +130,19 @@ bool EXAMPLES::InitPioBoard(PioMemory memory) noexcept {
     }
     if (memory != PioMemory::kMmuOff) {
         // DDR is cacheable. MMIO and the RTT buffer in OCMC remain uncached.
-        if (memory == PioMemory::kFlatCached) {
-            HAL::CACHE::init();
-        }
+        HAL::CACHE::init();
         HAL::MMU::init();
         HAL::MMU::enable();
         if (!HAL::MMU::is_enabled()) {
             LOG_E("MMU", "Failed to enable the flat mapping");
             return false;
         }
-        if (memory == PioMemory::kFlatCached) {
-            HAL::CACHE::enable(HAL::CACHE::Type::ALL);
-        }
+        HAL::CACHE::enable(memory == PioMemory::kFlatCached ? HAL::CACHE::Type::ALL
+                                                            : HAL::CACHE::Type::ICACHE);
         LOG_I("MMU",
-              "Flat mapping active, D-cache %s",
-              HAL::CACHE::is_dcache_enabled() ? "on" : "off");
+              "Flat mapping active, D-cache %s, I-cache %s",
+              HAL::CACHE::is_dcache_enabled() ? "on" : "off",
+              HAL::CACHE::is_icache_enabled() ? "on" : "off");
     }
     HAL::INTC::init();
     HAL::TIMERS::sys_time.init();

@@ -53,16 +53,18 @@ class AttachTracker {
         attached_at_ms_ = NowMs();
     }
 
-    void SampleLiveLineState(const MUSB_DEVCTL_reg_t& devctl, bool valid_host) noexcept {
+    void SampleLiveLineState(const MUSB_DEVCTL_reg_t& devctl) noexcept {
         if (connected_by_event_) {
             return;
         }
 
-        const Speed detected = (valid_host && (devctl.b.FSDEV != devctl.b.LSDEV))
-                                   ? (devctl.b.LSDEV ? Speed::kLow : Speed::kFull)
-                                   : Speed::kUnknown;
-        // Require bus idle after an explicit DISCONNECT before trusting speed flags again.
-        if (valid_host && !devctl.b.FSDEV && !devctl.b.LSDEV) {
+        const Speed detected =
+            (devctl.b.HOSTMODE && !devctl.b.BDEVICE && (devctl.b.FSDEV != devctl.b.LSDEV))
+                ? (devctl.b.LSDEV ? Speed::kLow : Speed::kFull)
+                : Speed::kUnknown;
+        // After DISCONNECT, wait for idle on the powered A-port. HOSTMODE may
+        // already be clear while no device is attached.
+        if (!devctl.b.BDEVICE && !devctl.b.FSDEV && !devctl.b.LSDEV) {
             wait_for_idle_ = false;
         }
 
@@ -158,13 +160,29 @@ bool Usb1HostPort::IsVbusOff() const noexcept {
     return !wrapper_.STAT.b.DRVVBUS && core_.DEVCTL.b.VBUS < VbusThreshold::kAValid;
 }
 
-Usb1HostPort::ConnectOutcome Usb1HostPort::ClassifyStartupEvents(uint32_t events) const noexcept {
+bool Usb1HostPort::CanRetrySession() const noexcept {
+    MUSB_DEVCTL_reg_t devctl{};
+    devctl.reg = core_.DEVCTL.reg;
+    return IsVbusValid(devctl) && !(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors);
+}
+
+Usb1HostPort::ConnectOutcome Usb1HostPort::ClassifyStartupEvents(uint32_t events) noexcept {
     if (events & WrapperIrq1::kVbusError) {
         return ConnectOutcome::kVbusFault;
     }
-    if (const char* reason = PortErrorReason(events)) {
+    if (const char* reason = PortErrorReason(events & WrapperIrq1::kBabble)) {
         LogPortFailure(reason);
         return ConnectOutcome::kFailed;
+    }
+    if (events & WrapperIrq1::kDisconnect) {
+        MUSB_DEVCTL_reg_t devctl{};
+        devctl.reg = core_.DEVCTL.reg;
+        if (!IsVbusValid(devctl)) return ConnectOutcome::kVbusFault;
+
+        // IRQSTAT1 is W1C. Keep a CONNECT that may already be pending for the next
+        // attach attempt. With DISCONNECT acknowledged, DEVCTL can also seed it.
+        wrapper_.IRQSTAT1.reg = WrapperIrq1::kDisconnect;
+        return ConnectOutcome::kDisconnected;
     }
     return ConnectOutcome::kReady;
 }
@@ -300,6 +318,11 @@ bool Usb1HostPort::ResetAndStartSession() noexcept {
     MUSB_DEVCTL_reg_t session{};
     session.b.SESSION = 1;
     core_.DEVCTL.reg = session.reg;
+    LOG_I(kTag,
+          "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX)",
+          static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
+          static_cast<unsigned long>(wrapper_.REV.reg),
+          static_cast<unsigned long>(wrapper_.MODE.reg));
     return true;
 }
 
@@ -325,46 +348,51 @@ bool Usb1HostPort::RestartSession(const char* reason, unsigned attempt, unsigned
 }
 
 Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_cause,
-                                                         uint32_t vbus_valid_at_ms) noexcept {
+                                                         uint32_t vbus_valid_at_ms,
+                                                         AttachWait wait) noexcept {
     const bool settle_vbus = (restart_cause == ConnectOutcome::kVbusFault);
     AttachTracker tracker(settle_vbus, vbus_valid_at_ms);
     bool power_lost = false;
+    uint32_t edges_seen = 0;
 
-    const bool done = WaitFor(PortConfig::kConnectTimeoutMs, [&] {
+    const auto attach_or_fault = [&] {
         const uint32_t events = wrapper_.IRQSTATRAW1.reg;
-        if (events & WrapperIrq1::kBusErrors) {
-            return true;
-        }
+        if (events & WrapperIrq1::kBusErrors) return true;
 
         MUSB_DEVCTL_reg_t device{};
         device.reg = core_.DEVCTL.reg;
-        if (settle_vbus && !IsVbusValid(device)) {
+        if (!IsVbusValid(device)) {
             power_lost = true;
             return true;
         }
 
         const uint32_t changes = events & WrapperIrq1::kAttachEvents;
         if (changes) {
+            edges_seen |= changes;
             wrapper_.IRQSTAT1.reg = changes;
             tracker.OnAttachEdge(changes, device);
         }
 
-        const bool valid_host = device.b.HOSTMODE && !device.b.BDEVICE && IsVbusValid(device);
-        tracker.SampleLiveLineState(device, valid_host);
+        tracker.SampleLiveLineState(device);
         return tracker.IsDebounced();
-    });
+    };
 
-    const ConnectOutcome status =
-        ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors);
-    if (status != ConnectOutcome::kReady) {
-        return status;
-    }
-    if (power_lost) {
-        return ConnectOutcome::kVbusFault;
-    }
-    if (!done) {
-        LogPortFailure("USB1 attach timeout (15 s)");
-        return ConnectOutcome::kFailed;
+    for (;;) {
+        const bool done = WaitFor(PortConfig::kConnectTimeoutMs, attach_or_fault);
+        const ConnectOutcome status =
+            ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors);
+        if (status != ConnectOutcome::kReady) return status;
+        if (power_lost) return ConnectOutcome::kVbusFault;
+        if (done) break;
+        if (wait == AttachWait::kFifteenSeconds) {
+            LogPortFailure("USB1 attach timeout (15 s)");
+            return ConnectOutcome::kFailed;
+        }
+        LOG_W(kTag,
+              "Waiting for USB touch (DEVCTL=%02X DRVVBUS=%u attach_edges=%02lX)",
+              unsigned(core_.DEVCTL.reg),
+              unsigned(wrapper_.STAT.b.DRVVBUS),
+              static_cast<unsigned long>(edges_seen));
     }
     if (!tracker.connected_by_event()) {
         LOG_I(kTag, "USB1 attach confirmed by stable DEVCTL=%02X", unsigned(core_.DEVCTL.reg));
@@ -377,14 +405,8 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_
     return ConnectOutcome::kReady;
 }
 
-Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(
-    ConnectOutcome restart_cause) noexcept {
-    LOG_I(kTag,
-          "USB1 Host session started (USBSS=%08lX WRAP=%08lX MODE=%03lX)",
-          static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
-          static_cast<unsigned long>(wrapper_.REV.reg),
-          static_cast<unsigned long>(wrapper_.MODE.reg));
-
+Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome restart_cause,
+                                                             AttachWait wait) noexcept {
     const bool vbus_responded = WaitFor(PortConfig::kVbusRiseTimeoutMs, [this] {
         return (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors) ||
                (wrapper_.STAT.b.DRVVBUS && core_.DEVCTL.b.VBUS == VbusThreshold::kValid);
@@ -401,11 +423,13 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(
     }
 
     const uint32_t vbus_valid_at_ms = NowMs();
-    LOG_I(kTag,
-          "VBUS valid, DRVVBUS=%u; waiting for attach (15 s)",
-          unsigned(wrapper_.STAT.b.DRVVBUS));
+    LOG_I(
+        kTag,
+        "VBUS valid, DRVVBUS=%u; %s",
+        unsigned(wrapper_.STAT.b.DRVVBUS),
+        wait == AttachWait::kUntilAttached ? "waiting for USB touch" : "waiting for attach (15 s)");
 
-    const ConnectOutcome attach = WaitForAttach(restart_cause, vbus_valid_at_ms);
+    const ConnectOutcome attach = WaitForAttach(restart_cause, vbus_valid_at_ms, wait);
     if (attach != ConnectOutcome::kReady) {
         return attach;
     }
@@ -443,9 +467,9 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus() noexcept {
     core_.POWER.reg = power.reg;
 
     if (!reset_complete || !IsBusStable(PortConfig::kResetRecoveryMs)) {
-        if (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kVbusError) {
-            return ConnectOutcome::kVbusFault;
-        }
+        const auto outcome =
+            ClassifyStartupEvents(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents);
+        if (outcome != ConnectOutcome::kReady) return outcome;
         LogPortFailure("USB1 bus event during reset/recovery");
         return ConnectOutcome::kFailed;
     }
@@ -481,12 +505,12 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus() noexcept {
     return ConnectOutcome::kReady;
 }
 
-bool Usb1HostPort::Connect() noexcept {
+bool Usb1HostPort::Connect(AttachWait wait) noexcept {
     ConnectOutcome restart_cause = ConnectOutcome::kReady;
     unsigned vbus_restarts = 0;
 
     for (;;) {
-        ConnectOutcome outcome = WaitForConnection(restart_cause);
+        ConnectOutcome outcome = WaitForConnection(restart_cause, wait);
         if (outcome == ConnectOutcome::kReady) {
             outcome = ResetBus();
         }
@@ -495,6 +519,13 @@ bool Usb1HostPort::Connect() noexcept {
         }
         if (outcome == ConnectOutcome::kFailed) {
             return false;
+        }
+        if (outcome == ConnectOutcome::kDisconnected) {
+            if (wait == AttachWait::kFifteenSeconds) {
+                return LogPortFailure("USB1 device disconnected before EP0");
+            }
+            LOG_W(kTag, "USB1 disconnected during attach/reset; waiting again");
+            continue;
         }
 
         if (outcome == ConnectOutcome::kVbusFault) {

@@ -14,8 +14,8 @@ constexpr char kTag[] = "usb1";
 constexpr uint8_t kAssignedDeviceAddress = 1;
 }  // namespace
 
-bool EXAMPLES::ConnectMpi7002(Usb1HostPort& port) noexcept {
-    if (!port.Connect()) {
+bool EXAMPLES::ConnectMpi7002(Usb1HostPort& port, Usb1HostPort::AttachWait wait) noexcept {
+    if (!port.Connect(wait)) {
         return false;
     }
 

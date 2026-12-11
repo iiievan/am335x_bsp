@@ -39,6 +39,8 @@ class Mpi7002 {
         [[nodiscard]] uint16_t y() const noexcept;
         [[nodiscard]] uint16_t scan_time_ticks() const noexcept;  // 100 us per tick.
         [[nodiscard]] uint8_t contact_count() const noexcept { return raw_[10]; }
+        // The scan timestamp is metadata and does not change the touch state.
+        [[nodiscard]] bool SameTouchState(const TouchReport& other) const noexcept;
 
         // Uses the active BSP log sinks. Call after a successful Parse().
         void Log(bool include_raw) const noexcept;

@@ -1,5 +1,6 @@
 #include "BoardInit.hpp"
 #include "HdmiDisplay.hpp"
+#include "Time.hpp"
 #include "TouchCursor.hpp"
 #include "TouchEvents.hpp"
 #include "UsbTouch.hpp"
@@ -79,7 +80,13 @@ int main() {
     if (!EXAMPLES::InitPioBoard(EXAMPLES::PioMemory::kFlatUncached)) return 1;
 
     Mode mode{};
-    if (!EXAMPLES::StartHdmiDisplay(kTag, framebuffer, kPixels, PaintBackground, mode, false)) {
+    if (!EXAMPLES::StartHdmiDisplay(kTag,
+                                    framebuffer,
+                                    kPixels,
+                                    PaintBackground,
+                                    mode,
+                                    false,
+                                    EXAMPLES::HdmiAttachWait::kUntilConnected)) {
         return 1;
     }
     for (unsigned i = 0; i < hdmi_touch::kTargetCount; ++i) {
@@ -88,13 +95,27 @@ int main() {
     }
 
     Usb1HostPort port;
-    if (!port.Start()) return 1;
-    ScopedHostSession session(port);
-    if (!EXAMPLES::ConnectMpi7002(port)) return 1;
-    LOG_I(kTag,
-          "Cursor ready, active image %ux%u mm",
-          unsigned(AM335X_HDMI_TOUCH_WIDTH_MM),
-          unsigned(AM335X_HDMI_TOUCH_HEIGHT_MM));
-    PollTouch(port, mode);
-    return 1;
+    for (;;) {
+        if (!port.Start()) return 1;
+        {
+            ScopedHostSession session(port);
+            const bool ready =
+                EXAMPLES::ConnectMpi7002(port, Usb1HostPort::AttachWait::kUntilAttached);
+            if (ready) {
+                LOG_I(kTag,
+                      "Cursor ready, active image %ux%u mm",
+                      unsigned(AM335X_HDMI_TOUCH_WIDTH_MM),
+                      unsigned(AM335X_HDMI_TOUCH_HEIGHT_MM));
+                PollTouch(port, mode);
+            }
+            if (!port.CanRetrySession()) {
+                LOG_E(kTag, "USB bus fault; stopping USB1 retries");
+                return 1;
+            }
+            LOG_W(kTag,
+                  "%s; restarting USB1 session",
+                  ready ? "USB touch lost" : "USB touch setup failed");
+        }
+        usb1_example::DelayMs(200);
+    }
 }

@@ -13,6 +13,8 @@ constexpr char kTag[] = "usb1";
 void PollTouch(Usb1HostPort& port) noexcept {
     uint8_t packet[64];  // One full-speed Interrupt IN packet.
     Mpi7002::TouchReport report;
+    Mpi7002::TouchReport last_logged;
+    bool have_last = false;
     bool bad_report = false;
     for (;;) {
         size_t received = 0;
@@ -22,7 +24,11 @@ void PollTouch(Usb1HostPort& port) noexcept {
 
         if (report.Parse(packet, received)) {
             bad_report = false;
-            report.Log(AM335X_USB1_TOUCH_RAW != 0);
+            if (!have_last || !report.SameTouchState(last_logged)) {
+                report.Log(AM335X_USB1_TOUCH_RAW != 0);
+                last_logged = report;
+                have_last = true;
+            }
         } else if (!bad_report) {
             bad_report = true;
             LOG_W(kTag,

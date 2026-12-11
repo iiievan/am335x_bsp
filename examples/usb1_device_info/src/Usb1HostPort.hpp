@@ -17,7 +17,10 @@ class Usb1HostPort {
 
     [[nodiscard]] bool Start() noexcept;
     void Stop() noexcept;
-    [[nodiscard]] bool Connect() noexcept;
+    // Check before Stop(). Power faults are handled by Connect's bounded recovery.
+    [[nodiscard]] bool CanRetrySession() const noexcept;
+    enum class AttachWait { kFifteenSeconds, kUntilAttached };
+    [[nodiscard]] bool Connect(AttachWait wait = AttachWait::kFifteenSeconds) noexcept;
 
     [[nodiscard]] Speed speed() const noexcept { return speed_; }
     [[nodiscard]] bool IsValidEp0MaxPacket(uint8_t size) const noexcept {
@@ -51,6 +54,7 @@ class Usb1HostPort {
 
     enum class ConnectOutcome {
         kReady,
+        kDisconnected,
         kVbusFault,
         kHostModeTimeout,
         kFailed,
@@ -65,15 +69,17 @@ class Usb1HostPort {
                                       unsigned attempt,
                                       unsigned limit) noexcept;
 
-    [[nodiscard]] ConnectOutcome WaitForConnection(ConnectOutcome restart_cause) noexcept;
+    [[nodiscard]] ConnectOutcome WaitForConnection(ConnectOutcome restart_cause,
+                                                   AttachWait wait) noexcept;
     [[nodiscard]] ConnectOutcome WaitForAttach(ConnectOutcome restart_cause,
-                                               uint32_t vbus_valid_at_ms) noexcept;
+                                               uint32_t vbus_valid_at_ms,
+                                               AttachWait wait) noexcept;
     [[nodiscard]] ConnectOutcome ResetBus() noexcept;
 
     [[nodiscard]] bool IsBusStable(uint32_t duration_ms) const noexcept;
     [[nodiscard]] bool IsVbusValid(const REGS::USB::MUSB_DEVCTL_reg_t& devctl) const noexcept;
     [[nodiscard]] bool IsVbusOff() const noexcept;
-    [[nodiscard]] ConnectOutcome ClassifyStartupEvents(uint32_t events) const noexcept;
+    [[nodiscard]] ConnectOutcome ClassifyStartupEvents(uint32_t events) noexcept;
 
     [[nodiscard]] bool SendSetup(const SetupPacket& setup) noexcept;
     [[nodiscard]] bool WaitEp0Phase(Ep0Phase phase, uint16_t command) noexcept;
