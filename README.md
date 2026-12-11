@@ -81,6 +81,7 @@
 | [EDMA](examples/edma_test/README.md) | `am335x_edma_test` | EDMA и QDMA |
 | [FreeRTOS](examples/freertos/README.md) | `am335x_freertos` | Запуск FreeRTOS и задачи |
 | [HDMI Bars](examples/hdmi_bars/README.md) | `am335x_hdmi_bars` | Цветовые полосы и чтение EDID |
+| [HDMI Touch](examples/hdmi_touch/README.md) | `am335x_hdmi_touch` | Перекрестие и кольцо давления на LCD по координатам USB-тача |
 | [I²C EEPROM](examples/i2c_eeprom/README.md) | `am335x_i2c_eeprom` | EEPROM платы и обработка событий I²C |
 | [microSD, блочный доступ](examples/sd_blocks/README.md) | `am335x_sd_blocks` | Чтение и запись секторов MMC0 |
 | [microSD, FatFs](examples/sd_fatfs/README.md) | `am335x_sd_fatfs` | Работа с FAT и exFAT |

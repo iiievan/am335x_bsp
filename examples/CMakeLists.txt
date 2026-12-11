@@ -5,6 +5,22 @@ function(am335x_use_board_init target profile)
     target_include_directories(${target} PRIVATE "${init_dir}")
 endfunction()
 
+function(am335x_use_hdmi_display target)
+    set(display_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/common/hdmi_display")
+    target_sources(${target} PRIVATE "${display_dir}/HdmiDisplay.cpp")
+    target_include_directories(${target} PRIVATE "${display_dir}")
+endfunction()
+
+function(am335x_use_usb1_touch target)
+    set(touch_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/common/usb1_touch")
+    set(host_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/usb1_device_info/src")
+    target_sources(${target} PRIVATE
+        "${touch_dir}/UsbTouch.cpp"
+        "${host_dir}/Usb1HostPort.cpp"
+        "${host_dir}/DeviceEnumerator.cpp")
+    target_include_directories(${target} PRIVATE "${touch_dir}" "${host_dir}")
+endfunction()
+
 set(AM335X_SD_IMAGES OFF)
 if(CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
     set(AM335X_SD_IMAGES ON)
@@ -20,6 +36,7 @@ add_subdirectory(usb1_device_info)
 
 # These examples use the RTT backend directly.
 if(TARGET am335x::log_rtt)
+    add_subdirectory(hdmi_touch)
     add_subdirectory(edma_test)
     add_subdirectory(uart_dma)
     add_subdirectory(uart_cli)

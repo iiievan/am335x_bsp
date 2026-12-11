@@ -35,27 +35,26 @@ struct HostRxCsr {
     static constexpr uint16_t kPreserveStatus = kPacketReady | kHardErrors | kDataError;
 };
 
-// Tracks attach/detach edges and live DEVCTL line-speed state across cable bounce
-// and post-VBUS-fault session restarts where CONNECT edge IRQ may already be latched.
+// Tracks connect/disconnect edges and live DEVCTL line state. An attached device
+// may already be visible in DEVCTL without a pending CONNECT IRQ.
 class AttachTracker {
    public:
-    AttachTracker(bool scan_live_state, bool settle_vbus, uint32_t vbus_valid_at_ms) noexcept
-        : scan_live_state_(scan_live_state),
-          settle_vbus_(settle_vbus),
+    AttachTracker(bool settle_vbus, uint32_t vbus_valid_at_ms) noexcept
+        : settle_vbus_(settle_vbus),
           vbus_valid_at_ms_(vbus_valid_at_ms) {}
 
     void OnAttachEdge(uint32_t changes, const MUSB_DEVCTL_reg_t& devctl) noexcept {
         // Both edges can latch during contact bounce; fall back to live line flags then.
         connected_by_event_ =
             (changes == WrapperIrq1::kConnect) ||
-            (changes == WrapperIrq1::kAttachEvents && (devctl.b.FSDEV || devctl.b.LSDEV));
+            (changes == WrapperIrq1::kAttachEvents && (devctl.b.FSDEV != devctl.b.LSDEV));
         wait_for_idle_ = !connected_by_event_;
         line_speed_ = Speed::kUnknown;
         attached_at_ms_ = NowMs();
     }
 
     void SampleLiveLineState(const MUSB_DEVCTL_reg_t& devctl, bool valid_host) noexcept {
-        if (!scan_live_state_ || connected_by_event_) {
+        if (connected_by_event_) {
             return;
         }
 
@@ -63,7 +62,7 @@ class AttachTracker {
                                    ? (devctl.b.LSDEV ? Speed::kLow : Speed::kFull)
                                    : Speed::kUnknown;
         // Require bus idle after an explicit DISCONNECT before trusting speed flags again.
-        if (detected == Speed::kUnknown) {
+        if (valid_host && !devctl.b.FSDEV && !devctl.b.LSDEV) {
             wait_for_idle_ = false;
         }
 
@@ -88,7 +87,6 @@ class AttachTracker {
     [[nodiscard]] bool connected_by_event() const noexcept { return connected_by_event_; }
 
    private:
-    bool scan_live_state_;
     bool settle_vbus_;
     uint32_t vbus_valid_at_ms_;
     bool connected_by_event_ = false;
@@ -329,7 +327,7 @@ bool Usb1HostPort::RestartSession(const char* reason, unsigned attempt, unsigned
 Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_cause,
                                                          uint32_t vbus_valid_at_ms) noexcept {
     const bool settle_vbus = (restart_cause == ConnectOutcome::kVbusFault);
-    AttachTracker tracker(restart_cause != ConnectOutcome::kReady, settle_vbus, vbus_valid_at_ms);
+    AttachTracker tracker(settle_vbus, vbus_valid_at_ms);
     bool power_lost = false;
 
     const bool done = WaitFor(PortConfig::kConnectTimeoutMs, [&] {
@@ -369,9 +367,7 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_
         return ConnectOutcome::kFailed;
     }
     if (!tracker.connected_by_event()) {
-        LOG_I(kTag,
-              "USB1 attach confirmed by stable DEVCTL=%02X after session restart",
-              unsigned(core_.DEVCTL.reg));
+        LOG_I(kTag, "USB1 attach confirmed by stable DEVCTL=%02X", unsigned(core_.DEVCTL.reg));
     }
     if (settle_vbus) {
         LOG_I(kTag,

@@ -45,6 +45,12 @@
   ],
   "buildPresets": [
     {
+      "name": "hdmi-touch-debug",
+      "displayName": "HDMI Touch (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_hdmi_touch"]
+    },
+    {
       "name": "usb1-device-info-debug",
       "displayName": "USB1 Device Info (Debug)",
       "configurePreset": "debug",

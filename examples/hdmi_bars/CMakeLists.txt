@@ -40,3 +40,5 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm
 endif()
 
 am335x_use_board_init(${HDMI_BARS_TARGET} PioInit)
+
+am335x_use_hdmi_display(${HDMI_BARS_TARGET})

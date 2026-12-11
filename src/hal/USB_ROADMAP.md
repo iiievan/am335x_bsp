@@ -1,129 +1,169 @@
-# Дорожная карта разработки: AM335x BSP (BeagleBone Black Rev. C)
+# Дорожная карта разработки: AM335x USB & Touch BSP (BeagleBone Black Rev. C)
 
 **Платформа:** Texas Instruments AM335x (Cortex-A8) — BeagleBone Black Rev. C  
-**Стек:** C++ HAL/BSP, FreeRTOS  
-**Цель:** Реализация локального ввода (Touch LCD), стека USB Device (CDC VCP, HID, MSC для SD-карты) и стека USB Host (MSC, Wi-Fi, Bluetooth).
+**Стек:** C++17 HAL/BSP, FreeRTOS, **TinyUSB** (через собственные C++ адаптеры **HCD** и **DCD**)  
+**Цель:** Локальный ввод (USB Touch LCD `MPI7002`), стек **USB0 Device** (CDC VCP, HID, MSC для microSD, Composite) и стек **USB1 Host** (HID/Touch, хабы, MSC-флешки, Bluetooth, Wi-Fi).
 
 ---
 
-## Архитектурные заметки перед стартом
+## Архитектурные заметки и правила работы со StarterWare
 
-* **Два USB-порта AM335x (`MUSB` + `CPPI 4.1 DMA`):**
-  * `USB0` (mini-B / OTG) — основной кандидат для **USB Device** (VCP, HID, MSC).
-  * `USB1` (Type-A) — основной кандидат для **USB Host** (внешние накопители, Wi-Fi/BT донглы).
+* **Разделение ролей портов AM335x (`MUSB` + TI Wrapper + опционально `CPPI 4.1 DMA`):**
+  * `USB0` (mini-B / OTG, `CTRL: 0x47401000`, `CORE: 0x47401400`, `IRQ 18`) — **USB Device** (VCP, HID, MSC, Composite).
+  * `USB1` (Type-A, `CTRL: 0x47401800`, `CORE: 0x47401C00`, `IRQ 19`) — **USB Host** (тач `MPI7002`, хабы, накопители, Wi-Fi/BT донглы).
+* **Граница ответственности с TinyUSB:**
+  * **Наш код (`src/hal/USB/` + адаптеры):** тактирование (`PER DPLL`, `USB0_CLKCTRL`), PHY (`usb_ctrl0/1` с ключом `0x3C000000`), сброс TI Wrapper, защита и восстановление VBUS, аллокатор 32 КиБ FIFO, обработка IRQ `AINTC` и реализация C-интерфейсов TinyUSB **HCD** (`hcd_*`) и **DCD** (`dcd_*`).
+  * **TinyUSB (`thirdparty/tinyusb`):** конечные автоматы энумерации Host/Device, парсинг дескрипторов, хабы и стандартные классы (CDC ACM, HID, MSC, Vendor/HCI).
+  * **Прикладные драйверы (`src/drivers/`):** остаются полностью отвязанными от транспорта (как уже сделано в `DRIVERS::TOUCH_SENSORS::Mpi7002`).
+* **Как используем TI StarterWare (см. `USB_STARTERWARE_REVIEW.md`):**
+  * Берём **только как аппаратный справочник** (последовательности настройки регистров, флаги `CSR0`/`TXCSR`/`RXCSR`, работа с CPPI 4.1), без копирования исходников из `usblib/` (отдельная лицензия в `usblib/readme.txt`).
+  * **Чего НЕ повторяем из StarterWare:** маску `FIFOADD` `0x01FF` (режет FIFO до 4 КиБ вместо доступных на AM335x 32 КиБ) и запись в легаси-регистры `IRQ_EOI` (`wrapper + 0x24`, `USBSS + 0x20`) — подтверждаем события через write-1-to-clear в `IRQSTAT0/1`, как в TRM Rev. Q и Linux `musb_dsps.c`.
 * **Когерентность памяти (MMU + Cache + DMA):**
-  * Буферы, участвующие в DMA-обмене, должны либо располагаться в `Non-cacheable` секции MMU, либо явно синхронизироваться (`clean` / `invalidate` кэш-линий) и быть выровнены по границе кэш-линии (`64` байта).
-* **Модель взаимодействия с FreeRTOS:**
-  * ISR контроллеров должны быть максимально короткими: снятие флагов прерываний, минимальная работа с FIFO/состоянием и пробуждение профильной задачи через `xTaskNotifyFromISR` / `xSemaphoreGiveFromISR`.
-  * Никаких динамических аллокаций и блокирующих примитивов внутри ISR.
+  * В режиме **PIO (FIFO)** D-cache для DDR полностью безопасен (уже проверено с `AM335X_USB1_DCACHE=ON`).
+  * На этапе подключения **CPPI 4.1 DMA** буферы должны выравниваться по кэш-линии (`64` байта) и явно синхронизироваться (`clean`/`invalidate`) либо лежать в `Non-cacheable` регионе MMU.
+* **Интеграция с FreeRTOS:**
+  * ISR (`IRQ 18`, `IRQ 19`) максимально короткие: снятие флагов в `wrapper.IRQSTAT0/1` и вызов `tusb_int_handler(rhport, true)` (никаких аллокаций и блокировок в ISR).
+  * В `FreeRTOSConfig.h` необходимо включить `configSUPPORT_STATIC_ALLOCATION 1` под штатный `osal_freertos.h` из TinyUSB.
 
 ---
 
-## Этап 0. Текущий приоритет: тач-панель от LCD на BBB Rev. C
+## Этап 0. Базовый bring-up `USB1` Host и тач-панель `MPI7002` (PIO)
 
-> Получение локального пользовательского ввода и упрощение отладки на самой плате.
+> Снять аппаратные риски USB1 на BBB Rev. C и получить живые координаты тач-панели.
 
-* [ ] **Идентификация контроллера тач-панели:**
-  * Резистивный тач (4-проводный через встроенный `TSC_ADC_SS` в AM335x) **или** ёмкостный тач (внешний контроллер по `I2C`, например FT5x06 / GT911 + линии `INT`, `RST`).
-* [ ] **Проверка пинмукса и конфликтов на BBB Rev. C:**
-  * Убедиться в отсутствии пересечений с линиями `eMMC`, `MMC1` и `HDMI` (если используется LCD cape / шлейф).
-  * Настроить тактирование (`PRCM`) и мультиплексирование выводов (`Control Module`).
-* [ ] **Драйвер тач-панели в C++ BSP:**
-  * Инициализация `TSC_ADC_SS` или `I2C` + `GPIO IRQ`.
-  * Считывание координат и событий касания (нажатие, удержание, отпускание).
-  * Фильтрация дребезга/шума и калибровка координат под разрешение экрана.
-* [ ] **Интеграция с FreeRTOS:**
-  * Передача событий касания в очередь (`xQueueSend` / `xQueueSendFromISR`) для UI/логики приложения.
+* [x] **Идентификация тач-панели и разбор протокола:**
+  * Подтверждён USB Full-Speed HID Digitizer `MPI7002` (`VID:PID = 0483:5750`), интерфейс 0, `Interrupt IN 0x81` (`wMaxPacketSize=16`, `bInterval=1`), 124-байтный HID Report Descriptor и 11-байтный `TouchReport` (`rid=1`, `tip`, `contact_id`, `pressure`, `x`, `y`, `scan_ticks`, `contact_count`).
+* [x] **Карта регистров и сверка с TRM / StarterWare:**
+  * Описан и проверен `static_assert`-ами `src/regs/USB.hpp` (`USBSS`, `USB0/1 Wrapper`, `MUSB Host`), подготовлен разбор `src/hal/USB_STARTERWARE_REVIEW.md`.
+* [x] **Физический подъём `USB1` Host в PIO (`examples/usb1_device_info`):**
+  * Настроены `PER DPLL CLKDCOLDO`, `USB0_CLKCTRL`, `USBSS`, `usb_ctrl1`, принудительная A-роль (`IDDIG=0`), 3-попыточный VBUS-recovery с выдержкой 600 мс и `AttachTracker`.
+  * Проверены на железе во всех конфигурациях (Debug, RelWithDebInfo, Release с microSD, с `DCACHE=ON`) чтение Device/Configuration/HID Report дескрипторов и опрос `Interrupt IN`.
+* [x] **Независимый от транспорта драйвер тача:**
+  * Реализован `src/drivers/touch_sensors/Mpi7002.{hpp,cpp}` — готов к переиспользованию поверх TinyUSB.
 
 ---
 
-## Этап 1. Базовый фундамент USB (MUSB HAL + FreeRTOS)
+## Этап 1. Единый аппаратный фундамент `src/hal/USB/` (MUSB HAL + IRQ)
 
-> Единый аппаратно-зависимый слой для будущих режимов Device и Host.
+> Вынести общий низкоуровневый код из примера в BSP и перевести контроллер с polling на прерывания `AINTC` до подключения TinyUSB.
 
-* [ ] **Инициализация контроллера `MUSB` и `PHY`:**
-  * Включение тактирования в `PRCM`, настройка регистров `USBSS` / `USB_CTRL`, включение `PHY` и детекта `VBUS` / `ID`.
-* [ ] **Управление точками (`Endpoint`) и `FIFO`:**
-  * Реализация абстракции `Endpoint` (адресация, направления `IN`/`OUT`, типы передач `Control`, `Interrupt`, `Bulk`).
-  * Конфигурация распределения внутренней памяти `FIFO` под активные точки без перекрытий и переполнений.
-* [ ] **Механизм передачи данных (PIO / FIFO -> DMA):**
-  * На первом шаге — стабильный обмен через `FIFO` и прерывания для упрощения отладки.
-  * Опциональное подключение `CPPI 4.1 DMA` с проверкой выравнивания буферов и кэш-синхронизации.
-* [ ] **Диспетчер событий USB в FreeRTOS:**
-  * Обработка системных событий шины (`Reset`, `Suspend`, `Resume`, `Connect`, `Disconnect`) и маршрутизация событий точек в задачу USB-стека.
-
----
-
-## Этап 2. USB Device: Virtual COM Port (CDC ACM)
-
-> Удобный канал для логов, телеметрии и интерактивной консоли (CLI) по USB.
-
-* [ ] **Ядро USB Device (`EP0`):**
-  * Машина состояний устройства (`Attached` -> `Powered` -> `Default` -> `Address` -> `Configured`).
-  * Обработка стандартных запросов (`GET_DESCRIPTOR`, `SET_ADDRESS`, `SET_CONFIGURATION`, `GET_STATUS`, `CLEAR_FEATURE`).
-* [ ] **Реализация класса CDC ACM:**
-  * Дескрипторы конфигурации, интерфейсов (Control + Data) и точек (`Interrupt IN` для уведомлений, `Bulk IN` / `Bulk OUT` для данных).
-  * Обработка запросов класса (`SET_LINE_CODING`, `GET_LINE_CODING`, `SET_CONTROL_LINE_STATE`).
-* [ ] **Потокобезопасный вывод логов и CLI:**
-  * Кольцевой буфер / очередь FreeRTOS для отправки логов из разных задач без блокировки критичных участков.
-  * Приём команд от ПК и передача их в обработчик консоли.
+* [ ] **Расширение карты регистров `src/regs/USB.hpp`:**
+  * Добавить базу `AM335x_USB0_CORE` (`0x47401400`), регистр `FADDR` (`+0x000`) и Device-представления битов `CSR0`, `TXCSR`, `RXCSR` (в MUSB значения битов в Host и Peripheral режимах различаются).
+* [ ] **Модуль подсистемы и портов в `src/hal/USB/`:**
+  * Общая инициализация `USBSS` + `PER DPLL` (идемпотентная, чтобы `USB0` и `USB1` не мешали друг другу).
+  * Настройка PHY и `CONTROL_MODULE` для обоих портов (`usb_ctrl0` и `usb_ctrl1` с ключом `0x3C000000`, пины `DRVVBUS`).
+  * Перенос проверенного `VBUS`-recovery (3 рестарта + 600 мс) и сброса wrapper в переиспользуемый класс порта `USB1`.
+* [ ] **Управление FIFO и локальными точками `EP0..15`:**
+  * Единый аллокатор 32 КиБ внутренней памяти FIFO (первые 64 байта закреплены за `EP0`, остальные точки с шагом 8 байт и контролем перекрытий/переполнений).
+  * Универсальные операции чтения/записи FIFO с корректной шириной доступа (32/16/8 бит).
+* [ ] **Переход на прерывания `AINTC`:**
+  * Регистрация обработчиков `REGS::INTC::USB0` (IRQ 18) и `REGS::INTC::USB1` (IRQ 19) в `HAL::INTC`.
+  * Чёткое разделение снятия флагов в `wrapper.IRQSTAT0/1` (W1C) и маршрутизации событий (`USB`, `TX EP`, `RX EP`).
+* **Что взять из StarterWare:**
+  * `platform/beaglebone/usb.c`, `drivers/usbphyGS70.c` — сверка последовательности включения PHY0 и VBUS-компараторов для `USB0`.
+  * `drivers/usb.c` (`USBEndpointDataPut/Get`, `USBFIFOConfigSet`) — паттерны доступа к FIFO разной разрядности и кодирования размера/адреса в `FIFOSZ`/`FIFOADD`.
 
 ---
 
-## Этап 3. USB Device: HID для внешнего хоста
+## Этап 2. Интеграция TinyUSB: собственный C++ слой **HCD** (`USB1` Host) + тач в FreeRTOS
 
-> Работа BeagleBone Black в роли HID-устройства при подключении к ПК или другому хосту.
+> Вклинить TinyUSB в BSP, написать собственный HCD-адаптер для `USB1` и полностью закрыть задачу тач-панели под FreeRTOS.
 
-* [ ] **Дескрипторы HID:**
-  * Оформление `Interface Descriptor` (`bInterfaceClass = 0x03`), `HID Descriptor` (`0x21`) и `Report Descriptor` (`0x22`) под формат передаваемых данных.
-  * Настройка точек `Interrupt IN` (отправка репортов хосту) и при необходимости `Interrupt OUT` (приём команд от хоста).
-* [ ] **Обработка запросов класса на `EP0`:**
-  * Реализация `GET_REPORT`, `SET_REPORT`, `GET_IDLE`, `SET_IDLE`, `GET_PROTOCOL`, `SET_PROTOCOL`.
-* [ ] **Связка с прикладным уровнем FreeRTOS:**
-  * Формирование и постановка репортов в очередь отправки при наступлении событий (например, от тач-панели или внутренних датчиков/задач).
-
----
-
-## Этап 4. USB Device: Mass Storage (MSC) для записи на SD-карту
-
-> Подключение BBB к ПК как съёмного диска для копирования образов приложений и `MLO` на SD-карту.
-
-* [ ] **Реализация USB MSC (Bulk-Only Transport):**
-  * Дескрипторы интерфейса (`bInterfaceClass = 0x08`, `SubClass = 0x06`, `Protocol = 0x50`) и точек `Bulk IN` / `Bulk OUT`.
-  * Обработка `CBW` (Command Block Wrapper) и формирование `CSW` (Command Status Wrapper).
-* [ ] **Поддержка базового набора команд SCSI:**
-  * `INQUIRY`, `TEST UNIT READY`, `REQUEST SENSE`, `READ CAPACITY (10)`, `READ (10)`, `WRITE (10)`, `PREVENT/ALLOW MEDIUM REMOVAL`.
-* [ ] **Арбитраж доступа к SD-карте (критически важно):**
-  * Защита блочного драйвера SD/MMC мьютексом/очередью от одновременной записи со стороны ПК (по USB MSC) и локальной файловой системы BBB.
-  * Гарантированный сброс кэшей/буферов (`flush`) при завершении операций записи, чтобы при извлечении кабеля не повреждались `MLO`, таблица разделов и образы.
-* [ ] **Композитное USB-устройство (опционально):**
-  * Объединение **VCP + HID + MSC** на одном порту `USB0` с использованием `IAD` (Interface Association Descriptors) при достаточном количестве свободных аппаратных точек и памяти `FIFO`.
+* [ ] **Подключение `thirdparty/tinyusb` и подготовка FreeRTOS:**
+  * Добавить TinyUSB как CMake-цель с пользовательским `tusb_config.h` (`CFG_TUH_ENABLED=1`, `CFG_TUSB_OS=OPT_OS_FREERTOS` / `OPT_OS_NONE` для bare-metal тестов).
+  * Включить `configSUPPORT_STATIC_ALLOCATION 1` в `FreeRTOSConfig.h` и добавить статические хуки Idle/Timer задач.
+* [ ] **Собственный C++ адаптер `HCD` (`src/hal/USB/tusb_hcd_am335x.cpp`):**
+  * Реализовать минимальный контракт TinyUSB Host (`hcd_init`, `hcd_int_enable/disable`, `hcd_int_handler`, `hcd_port_connect_status`, `hcd_port_reset/reset_end`, `hcd_port_speed_get`, `hcd_setup_send`, `hcd_edpt_open`, `hcd_edpt_xfer`, `hcd_edpt_abort_xfer`, `hcd_device_close`).
+  * Поддержать все базовые типы передач в PIO: `Control` (IN, **OUT с данными**, NoData), `Interrupt IN/OUT`, `Bulk IN/OUT`.
+  * Заложить заполнение `TXHUBADDR`/`TXHUBPORT` и `RXHUBADDR`/`RXHUBPORT` для будущей работы через USB-хабы.
+  * Обеспечить чистое горячее отключение и повторное подключение устройства без перезапуска прошивки (с использованием нашего VBUS-recovery).
+* [ ] **Завершение тач-панели `MPI7002` поверх TinyUSB + FreeRTOS:**
+  * Перевести `MPI7002` на штатный HID Host TinyUSB (`tuh_hid_mount_cb` / `tuh_hid_report_received_cb` -> `Mpi7002::TouchReport::Parse()`).
+  * Поднять задачу `tuh_task()` в FreeRTOS и передачу событий касания в очередь (`xQueueSend`) для UI/приложения.
+  * Добавить фильтрацию дребезга и калибровку логических координат панели (`0..1024` × `0..600`) под разрешение вывода HDMI/LCD (`Lcdc`).
+* **Что взять из StarterWare:**
+  * `drivers/usb.c` (`USBHostEndpointConfig`, `USBHostPwrConfig`, обработка `NAK`/`STALL`/сброса `Data Toggle`) и `usblib/host/usbhostenum.c` (`USB1HostIntHandler`, `USBHCDControlTransfer`) — как ориентир по состояниям `HOST_CSR0`, `HOST_TXCSR` и `HOST_RXCSR` на всех фазах передачи.
 
 ---
 
-## Этап 5. USB Host: накопители и Wi-Fi / Bluetooth модули
+## Этап 3. Собственный C++ слой **DCD** (`USB0` Device) + CDC ACM (Virtual COM Port)
 
-> Перевод порта `USB1` в режим хоста и работа с внешней USB-периферией.
+> Поднять `USB0` в режиме периферийного устройства через свой DCD-адаптер и получить удобную консоль/логи по USB.
 
-* [ ] **Ядро USB Host и Enumeration:**
-  * Детект подключения/отключения устройства на порту `USB1`, генерация `USB Reset`.
-  * Чтение дескрипторов устройства и конфигурации, назначение адреса (`SET_ADDRESS`), выбор конфигурации (`SET_CONFIGURATION`).
-  * Базовая поддержка USB-хабов (при необходимости одновременного подключения нескольких устройств).
-* [ ] **USB Mass Storage Host:**
-  * Чтение/запись внешних USB-флешек (полезно для автономного обновления образов и `MLO` на SD-карту без ПК).
-* [ ] **Интеграция USB Wi-Fi / Bluetooth модулей:**
-  * **Bluetooth:** транспортный слой `HCI` поверх USB (`Interrupt` + `Bulk` точки) и интеграция выбранного BT-стека.
-  * **Wi-Fi:** драйвер конкретного USB Wi-Fi чипсета, стыковка со стеком `TCP/IP` (например, `lwIP`), реализация `WPA/WPA2` аутентификации и `DHCP`.
+* [ ] **Собственный C++ адаптер `DCD` (`src/hal/USB/tusb_dcd_am335x.cpp`):**
+  * Инициализация `USB0` в Peripheral-режиме (`usb_ctrl0`, `IDDIG=1`, детект VBUS от ПК, `IRQ 18`).
+  * Реализация контракта TinyUSB Device (`dcd_init`, `dcd_int_enable/disable`, `dcd_int_handler`, `dcd_set_address`, `dcd_connect/disconnect`, `dcd_edpt0_status_complete`, `dcd_edpt_open/close_all`, `dcd_edpt_xfer`, `dcd_edpt_stall/clear_stall`).
+  * Обработка системных событий шины (`Bus Reset`, `Suspend`, `Resume`, `SOF`) и корректная работа `EP0` (`SETUP` -> `DATA` -> `STATUS`, отложенная запись `FADDR` после завершения статуса `SET_ADDRESS`).
+* [ ] **Класс CDC ACM поверх TinyUSB (`tud_cdc_*`):**
+  * Настройка дескрипторов и включение `CFG_TUD_CDC=1` в `tusb_config.h`, запуск задачи `tud_task()` в FreeRTOS.
+  * Потокобезопасный `UsbCdcSink` для `src/log/` (кольцевой буфер / неблокирующий сброс без торможения критичных задач).
+  * Подключение существующего интерактивного CLI (`examples/uart_cli`) к каналу CDC VCP.
+* **Что взять из StarterWare:**
+  * `drivers/usb.c` (функции `USBDev*`) и `usblib/device/usbdenum.c` — сверка тонкостей Peripheral-режима MUSB: флаги `PERI_CSR0` (`RXPKTRDY`, `SERVICED_RXPKTRDY`, `DATAEND`, `SENTSTALL`), поведение `TXCSR`/`RXCSR` и момент обновления `FADDR`.
 
 ---
 
-## Сводная матрица приоритетов
+## Этап 4. USB0 Device: HID, Mass Storage (microSD) и Composite
 
-| Порядок | Модуль | Режим / Шина | Ключевой результат |
-| :--- | :--- | :--- | :--- |
-| **0** | Touch LCD Driver | `TSC_ADC` / `I2C + IRQ` | Работающий тач-ввод в FreeRTOS |
-| **1** | MUSB Core HAL | `USB0` / `USB1` | Стабильные прерывания, FIFO и DMA |
-| **2** | USB CDC ACM (VCP) | `USB0` (Device) | Удобные логи и консоль по USB |
-| **3** | USB HID Device | `USB0` (Device) | Обмен репортами с внешним хостом |
-| **4** | USB MSC Device | `USB0` (Device -> SD) | Запись образов и `MLO` на SD как на флешку |
-| **5** | USB Host Stack | `USB1` (Host) | Внешние флешки, Wi-Fi и Bluetooth |
+> Нарастить функционал на `USB0` готовыми классами TinyUSB без переписывания нижнего уровня.
+
+* [ ] **USB HID Device (`CFG_TUD_HID=1`):**
+  * Дескрипторы HID и Report Descriptor, реализация `tud_hid_get_report_cb` / `tud_hid_set_report_cb`.
+  * Связка с FreeRTOS: отправка репортов хосту по событиям из очередей (например, проброс касаний с `MPI7002` на ПК или диагностический канал).
+* [ ] **USB MSC Device для записи `MLO` и `APP.BIN` на microSD (`CFG_TUD_MSC=1`):**
+  * Привязка SCSI-коллбэков TinyUSB (`tud_msc_inquiry_cb`, `tud_msc_test_unit_ready_cb`, `tud_msc_capacity_cb`, `tud_msc_read10_cb`, `tud_msc_write10_cb`, `tud_msc_start_stop_cb`) к готовому блочному драйверу `HAL::MMCSD::Card`.
+  * **Арбитраж доступа к microSD (критически важно):** исключить одновременную запись с ПК и из локального `FatFs` (мьютекс/владение томом FreeRTOS, автоматический `unmount` локальной ФС на время MSC-сессии, обязательный `flush` при `SYNC CACHE` / `EJECT`).
+* [ ] **Композитное USB-устройство (CDC + HID + MSC) на `USB0`:**
+  * Объединение интерфейсов через IAD-дескрипторы TinyUSB, проверка бюджета аппаратных точек и 32 КиБ FIFO.
+* **Что взять из StarterWare:**
+  * `usblib/device/usbdcomp.c` — ориентир по распределению аппаратных конечных точек и FIFO для составных устройств; сами классы CDC/HID/MSC целиком берёт на себя TinyUSB.
+
+---
+
+## Этап 5. Расширение `USB1` Host: хабы, флешки (MSC), Bluetooth и Wi-Fi
+
+> Полная работа с внешней USB-периферией на `USB1` поверх отлаженного HCD и TinyUSB Host.
+
+* [ ] **Поддержка USB-хабов (`CFG_TUH_HUB=1`):**
+  * Проверка `TXHUBADDR`/`TXHUBPORT` и `RXHUBADDR`/`RXHUBPORT` в нашем HCD (включая Full/Low-Speed устройства вроде `MPI7002` за High-Speed хабом — Split Transactions).
+  * Одновременная работа тач-панели и внешней периферии через один порт `USB1`.
+* [ ] **USB Mass Storage Host (`CFG_TUH_MSC=1`):**
+  * Подключение USB-флешек как второго диска в `FatFs` (`diskio.cpp`).
+  * Сценарий автономного обновления `MLO` и `APP.BIN` с флешки на microSD прямо на плате (с подтверждением через тач-панель).
+* [ ] **USB Bluetooth-донгл:**
+  * Транспортный слой **HCI over USB** поверх Custom/Vendor Host API TinyUSB (`Control` команды, `Interrupt IN` события, `Bulk IN/OUT` ACL-данные).
+  * Интеграция легковесного BT-стека под FreeRTOS (например, `BTstack`).
+* [ ] **USB Wi-Fi-донгл:**
+  * Выбор поддерживаемого USB Wi-Fi чипсета с открытым протоколом/прошивкой, транспорт Bulk-пакетов поверх нашего HCD.
+  * Стыковка с `lwIP` (сетевой интерфейс `netif`, `DHCP`, `WPA/WPA2`).
+* **Что взять из StarterWare:**
+  * `usblib/host/usbhostenum.c` — проверка настройки регистров `HUBADDR`/`HUBPORT` и скорости `TYPE0`/`TXTYPE`/`RXTYPE` при работе за хабом.
+  * `usblib/host/usbhmsc.c` / `usbhscsi.c` — справка по восстановлению Bulk-Only Transport (`Reset Recovery`) для капризных флешек.
+
+---
+
+## Этап 6 (Опционально). Ускорение через `CPPI 4.1 DMA`
+
+> Подключать после стабилизации всех нужных классов на PIO, когда потребуется высокая пропускная способность (MSC, Wi-Fi).
+
+* [ ] **Подсистема `CPPI 4.1 DMA` в `src/hal/USB/`:**
+  * Инициализация Queue Manager, дескрипторов (Host Packet / Buffer Descriptors) и каналов TX/RX, обработка `REGS::INTC::USBSSINT` (`IRQ 17`).
+  * Использование DMA для `Bulk IN/OUT` в HCD и DCD с сохранением `EP0` и коротких `Interrupt`-пакетов в PIO.
+* [ ] **Кэш-когерентность:**
+  * Выделение пула DMA-дескрипторов в `Non-cacheable` секции MMU и явный `HAL::CACHE::clean/invalidate` (выравнивание 64 байта) для буферов данных.
+* **Что взять из StarterWare:**
+  * `drivers/cppi41dma.c` и `include/cppi41dma.h` — главный практический источник по раскладке дескрипторов, очередям Queue Manager, teardown каналов и переключению `AUTOREQ`/`AUTOCLEAR`/`DMAMODE` в `TXCSR`/`RXCSR`.
+
+---
+
+## Сводная матрица этапов
+
+| Этап | Модуль | Порт / Слой | Ключевой результат | Статус |
+| :--- | :--- | :--- | :--- | :--- |
+| **0** | Bring-up `USB1` + `MPI7002` | `USB1` (PIO polling) | Живые координаты тача, VBUS-recovery, `USB.hpp` | **Готово** |
+| **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | Следующий |
+| **2** | TinyUSB + свой **HCD** + Touch | `USB1` (Host + FreeRTOS) | Свой HCD-адаптер, `MPI7002` в очереди FreeRTOS | План |
+| **3** | TinyUSB + свой **DCD** + CDC | `USB0` (Device + FreeRTOS) | Свой DCD-адаптер, VCP логи и CLI по USB | План |
+| **4** | HID, MSC (microSD), Composite | `USB0` (TinyUSB Device) | Запись `MLO`/`APP.BIN` как на флешку + арбитраж SD | План |
+| **5** | Хабы, MSC, Bluetooth, Wi-Fi | `USB1` (TinyUSB Host) | Полная хост-периферия, обновление с флешки, сеть | План |
+| **6** | `CPPI 4.1 DMA` (опционально) | `USBSS` (`IRQ 17`) | Разгрузка CPU и скорость Bulk для MSC / Wi-Fi | Опция |

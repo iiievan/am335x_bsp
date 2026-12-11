@@ -1,0 +1,100 @@
+#include "BoardInit.hpp"
+#include "HdmiDisplay.hpp"
+#include "TouchCursor.hpp"
+#include "TouchEvents.hpp"
+#include "UsbTouch.hpp"
+#include "log/log.h"
+#include "startup/cp15.h"
+
+namespace {
+
+using DRIVERS::TOUCH_SENSORS::Mpi7002;
+using HAL::VIDEO::Mode;
+using hdmi_touch::TouchCursor;
+using hdmi_touch::TouchEvent;
+using hdmi_touch::TouchEvents;
+using hdmi_touch::TouchKind;
+using usb1_example::ScopedHostSession;
+using usb1_example::Usb1HostPort;
+
+constexpr char kTag[] = "hdmi_touch";
+constexpr size_t kPixels = size_t(HAL::VIDEO::max_width) * HAL::VIDEO::max_height;
+alignas(64) uint16_t framebuffer[kPixels] __attribute__((section(".framebuffer")));
+
+void PaintBackground(const Mode& mode, uint16_t* pixels) noexcept {
+    for (size_t i = 0; i < size_t(mode.width) * mode.height; ++i)
+        pixels[i] = 0;
+    TouchCursor::DrawTargets(pixels, mode.width, mode.height);
+}
+
+void PollTouch(Usb1HostPort& port, const Mode& mode) noexcept {
+    TouchCursor cursor(framebuffer,
+                       mode.width,
+                       mode.height,
+                       AM335X_HDMI_TOUCH_WIDTH_MM,
+                       AM335X_HDMI_TOUCH_HEIGHT_MM);
+    TouchEvents events;
+    Mpi7002::TouchReport report;
+    uint8_t packet[64];
+    for (;;) {
+        size_t received = 0;
+        const auto result = port.PollInterruptIn(packet, sizeof(packet), received);
+        if (result == Usb1HostPort::InterruptInResult::kFailed) {
+            cursor.Hide();
+            cp15_DSB_barrier();
+            return;
+        }
+        if (result != Usb1HostPort::InterruptInResult::kPacket || !report.Parse(packet, received)) {
+            continue;
+        }
+
+        TouchEvent event{};
+        if (!events.Update(report, event)) continue;
+
+        const auto point = hdmi_touch::ToScreen(event.x, event.y, mode.width, mode.height);
+        if (event.kind == TouchKind::kUp) {
+            cursor.Hide();
+        } else {
+            cursor.Show(point, event.pressure);
+        }
+        cp15_DSB_barrier();
+        const char* kind = event.kind == TouchKind::kDown ? "Down"
+                           : event.kind == TouchKind::kUp ? "Up"
+                                                          : "Move";
+        LOG_I(kTag,
+              "%s id=%u raw=%u,%u pixel=%d,%d pressure=%u",
+              kind,
+              unsigned(event.id),
+              unsigned(event.x),
+              unsigned(event.y),
+              point.x,
+              point.y,
+              unsigned(event.pressure));
+    }
+}
+
+}  // namespace
+
+int main() {
+    if (!EXAMPLES::InitPioBoard(EXAMPLES::PioMemory::kFlatUncached)) return 1;
+
+    Mode mode{};
+    if (!EXAMPLES::StartHdmiDisplay(kTag, framebuffer, kPixels, PaintBackground, mode, false)) {
+        return 1;
+    }
+    for (unsigned i = 0; i < hdmi_touch::kTargetCount; ++i) {
+        const auto target = hdmi_touch::TargetPoint(i, mode.width, mode.height);
+        LOG_I(kTag, "Target %u pixel=%d,%d", i + 1, target.x, target.y);
+    }
+
+    Usb1HostPort port;
+    if (!port.Start()) return 1;
+    ScopedHostSession session(port);
+    if (!EXAMPLES::ConnectMpi7002(port)) return 1;
+    LOG_I(kTag,
+          "Cursor ready, active image %ux%u mm",
+          unsigned(AM335X_HDMI_TOUCH_WIDTH_MM),
+          unsigned(AM335X_HDMI_TOUCH_HEIGHT_MM));
+    PollTouch(port, mode);
+    return 1;
+}
