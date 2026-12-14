@@ -7,6 +7,7 @@
 namespace {
 
 using DRIVERS::TOUCH_SENSORS::Mpi7002;
+using HAL::USB::AttachWait;
 using HAL::USB::InterruptInResult;
 using HAL::USB::PortId;
 using HAL::USB::ScopedHostSession;
@@ -20,14 +21,23 @@ void PollTouch(UsbHostPort& port) noexcept {
     Mpi7002::TouchReport last_logged;
     bool have_last = false;
     bool bad_report = false;
+    uint32_t reports = 0;
+
     for (;;) {
         size_t received = 0;
         const auto result = port.PollInterruptIn(packet, sizeof(packet), received);
-        if (result == InterruptInResult::kFailed) return;
+        if (result == InterruptInResult::kFailed) {
+            LOG_I(kTag,
+                  "Touch polling stopped (%lu reports, IRQs=%lu)",
+                  static_cast<unsigned long>(reports),
+                  static_cast<unsigned long>(port.irq_count()));
+            return;
+        }
         if (result == InterruptInResult::kPending) continue;
 
         if (report.Parse(packet, received)) {
             bad_report = false;
+            ++reports;
             if (!have_last || !report.SameTouchState(last_logged)) {
                 report.Log(AM335X_USB1_TOUCH_RAW != 0);
                 last_logged = report;
@@ -52,7 +62,11 @@ int main() {
         return 1;
     }
 
-    LOG_I(kTag, "BBB USB1 Device Info (HAL::USB Host)");
+    LOG_I(kTag,
+          "BBB USB1 Device Info (HAL::USB Host, IRQ=%u HS=%u DCACHE=%u)",
+          unsigned(AM335X_USB1_USE_IRQ != 0),
+          unsigned(AM335X_USB1_HS_NEGOTIATION != 0),
+          unsigned(AM335X_USB1_DCACHE != 0));
 
     UsbHostPort host_port(PortId::kUsb1,
                           AM335X_USB1_HS_NEGOTIATION != 0,
@@ -62,8 +76,14 @@ int main() {
     }
 
     ScopedHostSession session_guard(host_port);
-    if (!EXAMPLES::ConnectMpi7002(host_port)) return 1;
-    LOG_I(kTag, "Waiting for MPI7002 touch reports");
+    if (!EXAMPLES::ConnectMpi7002(host_port, AttachWait::kFifteenSeconds)) {
+        return 1;
+    }
+
+    LOG_I(kTag,
+          "Waiting for MPI7002 touch reports (IRQs=%lu, FIFO=%uB)",
+          static_cast<unsigned long>(host_port.irq_count()),
+          unsigned(host_port.fifo_allocator().used_bytes()));
     PollTouch(host_port);
     return 1;
 }
