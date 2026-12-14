@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "ScreenLog.hpp"
+
 namespace hdmi_mouse {
 
 struct Rect {
@@ -44,8 +46,13 @@ class MouseUi {
     static constexpr unsigned kResetButtonIndex = 3;
     static constexpr int kCursorW = 12;
     static constexpr int kCursorH = 16;
+    static constexpr size_t kLogLineCount = ScreenLogSink::kVisibleLines;
+    static constexpr size_t kMaxLogCols = 160;
 
-    MouseUi(volatile uint16_t* pixels, int width, int height) noexcept;
+    MouseUi(volatile uint16_t* pixels,
+            int width,
+            int height,
+            const char* build_badge = "") noexcept;
 
     // Draws the complete initial UI (called once before LCDC starts).
     void DrawInitialScene() noexcept;
@@ -55,6 +62,9 @@ class MouseUi {
                       unsigned session_number,
                       uint16_t vid = 0,
                       uint16_t pid = 0) noexcept;
+
+    // Diff-renders the buffered on-screen log lines inside the DRAW PAD header strip.
+    void UpdateLogLines(const ScreenLogLine (&lines)[kLogLineCount]) noexcept;
 
     // Processes one HID mouse delta/button/wheel update and updates the framebuffer.
     [[nodiscard]] UiAction OnMouseInput(int8_t dx,
@@ -69,6 +79,7 @@ class MouseUi {
     [[nodiscard]] bool cursor_visible() const noexcept { return cursor_visible_; }
     [[nodiscard]] Rect button_rect(unsigned index) const noexcept { return buttons_[index].rect; }
     [[nodiscard]] Rect canvas_rect() const noexcept { return canvas_; }
+    [[nodiscard]] Rect log_strip_rect() const noexcept { return log_strip_; }
 
    private:
     struct ButtonState {
@@ -92,7 +103,8 @@ class MouseUi {
                       size_t cached_capacity,
                       int scale,
                       uint16_t fg,
-                      uint16_t bg) noexcept;
+                      uint16_t bg,
+                      bool force_redraw = false) noexcept;
     void DrawTextCentered(const Rect& r,
                           const char* text,
                           int scale,
@@ -106,7 +118,7 @@ class MouseUi {
     void DrawCoordReadout(bool force_frame) noexcept;
     void DrawButton(unsigned index, bool hovered, bool pressed) noexcept;
     void DrawButtonBorder(unsigned index, bool hovered, bool pressed) noexcept;
-    void DrawCanvasFrame(bool clear_interior) noexcept;
+    void DrawCanvasFrame(bool clear_interior, bool clear_log_strip) noexcept;
     void UpdateCanvasBrushDigit() noexcept;
     void DrawWheelPanelFrame() noexcept;
     void UpdateWheelReadout(bool force_all) noexcept;
@@ -128,12 +140,14 @@ class MouseUi {
     volatile uint16_t* pixels_;
     int width_;
     int height_;
+    const char* build_badge_;
 
     Rect top_bar_{};
     Rect status_pill_{};
     Rect lrm_badges_[3]{};
     Rect coord_box_{};
     Rect canvas_{};
+    Rect log_strip_{};
     Rect canvas_inner_{};
     Rect wheel_panel_{};
     Rect wheel_label_box_{};
@@ -159,6 +173,9 @@ class MouseUi {
     int last_wheel_thumb_x_ = -1;
     int canvas_brush_digit_x_ = 0;
     int canvas_brush_digit_y_ = 0;
+    size_t log_max_chars_ = 0;
+    char last_log_text_[kLogLineCount][kMaxLogCols + 1]{};
+    uint16_t last_log_color_[kLogLineCount]{};
 
     bool cursor_visible_ = false;
     uint16_t cursor_fill_ = 0;

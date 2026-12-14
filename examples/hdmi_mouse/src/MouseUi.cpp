@@ -13,12 +13,20 @@ constexpr uint16_t Rgb565(uint8_t r, uint8_t g, uint8_t b) noexcept {
 
 constexpr uint16_t kBgColor = Rgb565(18, 22, 30);
 constexpr uint16_t kTopBarBg = Rgb565(28, 34, 46);
+constexpr uint16_t kLogStripBg = Rgb565(16, 21, 30);
 constexpr uint16_t kBorderMuted = Rgb565(64, 76, 98);
 constexpr uint16_t kBorderHover = Rgb565(250, 230, 90);
 constexpr uint16_t kBorderPressed = Rgb565(255, 255, 255);
 constexpr uint16_t kTextLight = Rgb565(238, 242, 248);
 constexpr uint16_t kTextMuted = Rgb565(150, 165, 190);
 constexpr uint16_t kTextDark = Rgb565(12, 16, 22);
+
+constexpr uint16_t kLogInfoBright = Rgb565(150, 224, 245);
+constexpr uint16_t kLogInfoDim = Rgb565(108, 134, 158);
+constexpr uint16_t kLogWarnBright = Rgb565(250, 200, 72);
+constexpr uint16_t kLogWarnDim = Rgb565(170, 136, 56);
+constexpr uint16_t kLogErrBright = Rgb565(252, 108, 108);
+constexpr uint16_t kLogErrDim = Rgb565(178, 78, 78);
 
 constexpr uint16_t kStatusWaitBg = Rgb565(130, 74, 18);
 constexpr uint16_t kStatusOkBg = Rgb565(24, 122, 66);
@@ -54,6 +62,9 @@ constexpr int kWheelVisualLimit = 20;
 constexpr int kWheelThumbHalf = 4;
 constexpr int kMinBrushRadius = 1;
 constexpr int kMaxBrushRadius = 5;
+constexpr int kCanvasTitleH = 18;
+constexpr int kCanvasLogStripH = 24;
+constexpr int kCanvasHeaderTotalH = kCanvasTitleH + 1 + kCanvasLogStripH + 1;
 constexpr char kCanvasHeaderPrefix[] = "DRAW PAD  L:CYAN  R:YELLOW  M:CENTER  WHEEL:BRUSH=";
 
 // 12x16 arrow cursor mask: 0 = transparent, 1 = black outline, 2 = dynamic fill.
@@ -120,15 +131,26 @@ constexpr Glyph5x7 kFont[] = {
     {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
     {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
     {':', {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00}},
+    {';', {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x08}},
     {'+', {0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00}},
     {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
+    {'_', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F}},
     {'#', {0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A}},
     {'/', {0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},
     {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
     {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+    {'[', {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E}},
+    {']', {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E}},
+    {'<', {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02}},
+    {'>', {0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08}},
     {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
     {',', {0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08}},
     {'=', {0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00}},
+    {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}},
+    {'?', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04}},
+    {'%', {0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13}},
+    {'*', {0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00}},
+    {'|', {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
 };
 
 const uint8_t* LookupGlyph(char c) noexcept {
@@ -152,12 +174,27 @@ int Clamp(int value, int lo, int hi) noexcept {
     return std::max(lo, std::min(value, hi));
 }
 
+uint16_t LogLevelColor(log_level_t level, bool newest) noexcept {
+    switch (level) {
+        case LOG_LEVEL_ERROR:
+            return newest ? kLogErrBright : kLogErrDim;
+        case LOG_LEVEL_WARN:
+            return newest ? kLogWarnBright : kLogWarnDim;
+        default:
+            return newest ? kLogInfoBright : kLogInfoDim;
+    }
+}
+
 }  // namespace
 
-MouseUi::MouseUi(volatile uint16_t* pixels, int width, int height) noexcept
+MouseUi::MouseUi(volatile uint16_t* pixels,
+                 int width,
+                 int height,
+                 const char* build_badge) noexcept
     : pixels_(pixels),
       width_(width),
       height_(height),
+      build_badge_(build_badge != nullptr ? build_badge : ""),
       cursor_x_(width / 2),
       cursor_y_(height / 2) {
     ComputeLayout();
@@ -216,13 +253,20 @@ void MouseUi::ComputeLayout() noexcept {
                           wheel_track_.h - 2};
 
     const int canvas_y = btn_y + btn_h + margin;
-    const int canvas_h = std::max(80, wheel_panel_.y - margin - canvas_y);
+    const int canvas_h = std::max(100, wheel_panel_.y - margin - canvas_y);
     canvas_ = {margin, canvas_y, width_ - 2 * margin, canvas_h};
-    canvas_inner_ = {canvas_.x + 3, canvas_.y + 24, canvas_.w - 6, std::max(20, canvas_.h - 27)};
+    log_strip_ = {canvas_.x + 2, canvas_.y + kCanvasTitleH + 1, canvas_.w - 4, kCanvasLogStripH};
+    canvas_inner_ = {canvas_.x + 3,
+                     canvas_.y + kCanvasHeaderTotalH + 1,
+                     canvas_.w - 6,
+                     std::max(20, canvas_.h - kCanvasHeaderTotalH - 4)};
 
     const int prefix_len = int(sizeof(kCanvasHeaderPrefix) - 1);
     canvas_brush_digit_x_ = canvas_.x + 10 + prefix_len * 6;
-    canvas_brush_digit_y_ = canvas_.y + 7;
+    canvas_brush_digit_y_ = canvas_.y + 6;
+
+    const int usable_log_w = std::max(0, log_strip_.w - 16);
+    log_max_chars_ = std::min(kMaxLogCols, size_t(usable_log_w / 6));
 }
 
 void MouseUi::FillRect(int x, int y, int w, int h, uint16_t color) noexcept {
@@ -304,10 +348,11 @@ void MouseUi::DrawTextDiff(int x,
                            size_t cached_capacity,
                            int scale,
                            uint16_t fg,
-                           uint16_t bg) noexcept {
+                           uint16_t bg,
+                           bool force_redraw) noexcept {
     size_t i = 0;
     for (; text[i] != '\0' && i + 1 < cached_capacity; ++i) {
-        if (cached[i] != text[i]) {
+        if (force_redraw || cached[i] != text[i]) {
             DrawChar(x + int(i) * 6 * scale, y, text[i], scale, fg, bg);
             cached[i] = text[i];
         }
@@ -339,13 +384,17 @@ void MouseUi::DrawInitialScene() noexcept {
     last_wheel_text_[0] = '\0';
     last_wheel_thumb_x_ = -1;
     drawn_hud_mask_ = 0xFFu;
+    for (size_t i = 0; i < kLogLineCount; ++i) {
+        last_log_text_[i][0] = '\0';
+        last_log_color_[i] = 0;
+    }
 
     FillRect(0, 0, width_, height_, kBgColor);
     DrawTopBar();
     for (unsigned i = 0; i < kButtonCount; ++i) {
         DrawButton(i, false, false);
     }
-    DrawCanvasFrame(true);
+    DrawCanvasFrame(true, true);
     DrawWheelPanelFrame();
     UpdateWheelReadout(true);
     UpdateWheelTrack(true);
@@ -464,17 +513,48 @@ void MouseUi::DrawButtonBorder(unsigned index, bool hovered, bool pressed) noexc
     DrawRectBorder(btn.rect, 3, border);
 }
 
-void MouseUi::DrawCanvasFrame(bool clear_interior) noexcept {
-    HideCursorIfIntersects(canvas_);
+void MouseUi::DrawCanvasFrame(bool clear_interior, bool clear_log_strip) noexcept {
     if (clear_interior) {
-        FillRect(canvas_.x, canvas_.y, canvas_.w, canvas_.h, kCanvasBg);
+        HideCursorIfIntersects(canvas_inner_);
+        FillRect(canvas_inner_.x - 1,
+                 canvas_inner_.y - 1,
+                 canvas_inner_.w + 2,
+                 canvas_inner_.h + 2,
+                 kCanvasBg);
     }
-    FillRect(canvas_.x, canvas_.y, canvas_.w, 22, kTopBarBg);
-    DrawRectBorder(canvas_, 2, kBorderMuted);
+
+    const Rect title_rect{canvas_.x, canvas_.y, canvas_.w, kCanvasTitleH + 1};
+    HideCursorIfIntersects(title_rect);
+    FillRect(canvas_.x, canvas_.y, canvas_.w, kCanvasTitleH, kTopBarBg);
+    FillRect(canvas_.x + 2, canvas_.y + kCanvasTitleH, canvas_.w - 4, 1, kBorderMuted);
 
     char header[64]{};
     std::snprintf(header, sizeof(header), "%s%d", kCanvasHeaderPrefix, brush_radius_);
-    DrawText(canvas_.x + 10, canvas_.y + 7, header, 1, kTextMuted, kTopBarBg);
+    DrawText(canvas_.x + 10, canvas_.y + 6, header, 1, kTextMuted, kTopBarBg);
+
+    if (build_badge_[0] != '\0') {
+        const int badge_w = TextWidthPx(build_badge_, 1);
+        const int badge_x = canvas_.x + canvas_.w - 10 - badge_w;
+        if (badge_x > canvas_brush_digit_x_ + 16) {
+            DrawText(badge_x, canvas_.y + 6, build_badge_, 1, kLogInfoBright, kTopBarBg);
+        }
+    }
+
+    if (clear_log_strip) {
+        HideCursorIfIntersects(log_strip_);
+        FillRect(log_strip_.x, log_strip_.y, log_strip_.w, log_strip_.h, kLogStripBg);
+        FillRect(canvas_.x + 2,
+                 log_strip_.y + log_strip_.h,
+                 canvas_.w - 4,
+                 1,
+                 kBorderMuted);
+        for (size_t i = 0; i < kLogLineCount; ++i) {
+            last_log_text_[i][0] = '\0';
+            last_log_color_[i] = 0;
+        }
+    }
+
+    DrawRectBorder(canvas_, 2, kBorderMuted);
 }
 
 void MouseUi::UpdateCanvasBrushDigit() noexcept {
@@ -482,6 +562,56 @@ void MouseUi::UpdateCanvasBrushDigit() noexcept {
     HideCursorIfIntersects(digit_rect);
     const char digit = static_cast<char>('0' + Clamp(brush_radius_, 0, 9));
     DrawChar(canvas_brush_digit_x_, canvas_brush_digit_y_, digit, 1, kTextMuted, kTopBarBg);
+}
+
+void MouseUi::UpdateLogLines(const ScreenLogLine (&lines)[kLogLineCount]) noexcept {
+    if (log_max_chars_ == 0) return;
+
+    const bool had_cursor = cursor_visible_;
+    const int text_x = log_strip_.x + 8;
+    const int row_y[kLogLineCount] = {log_strip_.y + 3, log_strip_.y + 14};
+
+    bool any_drawn = false;
+    for (size_t row = 0; row < kLogLineCount; ++row) {
+        char clipped[kMaxLogCols + 1]{};
+        size_t len = 0;
+        while (len < log_max_chars_ && lines[row].text[len] != '\0') {
+            clipped[len] = lines[row].text[len];
+            ++len;
+        }
+        clipped[len] = '\0';
+
+        const uint16_t color = LogLevelColor(lines[row].level, row + 1 == kLogLineCount);
+        const bool color_changed = (last_log_color_[row] != color);
+
+        bool text_changed = false;
+        for (size_t i = 0; i <= len; ++i) {
+            if (last_log_text_[row][i] != clipped[i]) {
+                text_changed = true;
+                break;
+            }
+        }
+        if (!color_changed && !text_changed) continue;
+
+        if (!any_drawn) {
+            HideCursorIfIntersects(log_strip_);
+            any_drawn = true;
+        }
+        DrawTextDiff(text_x,
+                     row_y[row],
+                     clipped,
+                     last_log_text_[row],
+                     sizeof(last_log_text_[row]),
+                     1,
+                     color,
+                     kLogStripBg,
+                     color_changed);
+        last_log_color_[row] = color;
+    }
+
+    if (had_cursor && !cursor_visible_) {
+        ShowCursor();
+    }
 }
 
 void MouseUi::DrawWheelPanelFrame() noexcept {
@@ -830,7 +960,7 @@ UiAction MouseUi::OnMouseInput(int8_t dx, int8_t dy, int8_t wheel, uint8_t butto
             }
             wheel_total_ = 0;
             brush_radius_ = 2;
-            DrawCanvasFrame(true);
+            DrawCanvasFrame(true, false);
             UpdateWheelReadout(false);
             UpdateWheelTrack(false);
             DrawButton(idx, true, true);

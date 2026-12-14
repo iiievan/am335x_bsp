@@ -6,6 +6,7 @@
 #include "DeviceEnumerator.hpp"
 #include "HdmiDisplay.hpp"
 #include "MouseUi.hpp"
+#include "ScreenLog.hpp"
 #include "Time.hpp"
 #include "Usb1HostPort.hpp"
 #include "UsbSpec.hpp"
@@ -20,6 +21,8 @@ using DRIVERS::HID::HidMouse;
 using HAL::VIDEO::Mode;
 using hdmi_mouse::ActionKind;
 using hdmi_mouse::MouseUi;
+using hdmi_mouse::ScreenLogLine;
+using hdmi_mouse::ScreenLogSink;
 using hdmi_mouse::UiAction;
 using usb1_example::ConfigurationHeader;
 using usb1_example::DescriptorType;
@@ -45,6 +48,78 @@ constexpr size_t kDumpBytesPerLine = 16;
 constexpr uint32_t kDisconnectSettleMs = 50;
 constexpr uint32_t kFaultRestartDelayMs = 200;
 constexpr unsigned kMaxConsecutiveBusFaults = 3;
+constexpr uint32_t kLogFlushIdleDelayMs = 25;
+constexpr uint32_t kLogFlushMaxLatencyMs = 120;
+
+const char* BuildLogBadge() noexcept {
+#if defined(DEBUG)
+    constexpr const char* kCfg = "DBG";
+#elif defined(AM335X_BAREMETAL_LOG_RTT) && AM335X_BAREMETAL_LOG_RTT
+    constexpr const char* kCfg = "RWDI";
+#else
+    constexpr const char* kCfg = "REL";
+#endif
+
+#if AM335X_BAREMETAL_LOG_RTT && AM335X_BAREMETAL_LOG_UART
+    (void)kCfg;
+#if defined(DEBUG)
+    return "DBG RTT+UART0+LCD";
+#else
+    return "RWDI RTT+UART0+LCD";
+#endif
+#elif AM335X_BAREMETAL_LOG_RTT
+    (void)kCfg;
+#if defined(DEBUG)
+    return "DBG RTT+LCD";
+#else
+    return "RWDI RTT+LCD";
+#endif
+#else
+    (void)kCfg;
+#if defined(DEBUG)
+    return "DBG UART0+LCD";
+#elif defined(NDEBUG)
+    return "REL UART0+LCD";
+#else
+    return "UART0+LCD";
+#endif
+#endif
+}
+
+struct ScreenLogPresenter {
+    ScreenLogSink* sink = nullptr;
+    MouseUi* ui = nullptr;
+    uint32_t drawn_sequence = 0;
+    uint32_t last_flush_ms = 0;
+    uint32_t last_ui_activity_ms = 0;
+
+    void MarkUiActivity() noexcept { last_ui_activity_ms = usb1_example::NowMs(); }
+
+    void Flush(bool force) noexcept {
+        if (sink == nullptr || ui == nullptr) return;
+        const uint32_t pending_seq = sink->sequence();
+        if (pending_seq == drawn_sequence) return;
+
+        const uint32_t now = usb1_example::NowMs();
+        if (!force) {
+            const bool ui_idle = (now - last_ui_activity_ms) >= kLogFlushIdleDelayMs;
+            const bool overdue = (now - last_flush_ms) >= kLogFlushMaxLatencyMs;
+            if (!ui_idle && !overdue) return;
+        }
+
+        ScreenLogLine snapshot[ScreenLogSink::kVisibleLines]{};
+        drawn_sequence = sink->Snapshot(snapshot);
+        ui->UpdateLogLines(snapshot);
+        cp15_DSB_barrier();
+        last_flush_ms = now;
+    }
+};
+
+ScreenLogPresenter g_screen_log{};
+
+void OnUsbWaitIdle() noexcept {
+    g_screen_log.Flush(true);
+}
 
 struct MouseProbe {
     DeviceDescriptor device{};
@@ -54,7 +129,7 @@ struct MouseProbe {
 };
 
 void PaintInitialFrame(const Mode& mode, uint16_t* pixels) noexcept {
-    MouseUi initial_ui(pixels, mode.width, mode.height);
+    MouseUi initial_ui(pixels, mode.width, mode.height, BuildLogBadge());
     initial_ui.DrawInitialScene();
 }
 
@@ -311,10 +386,7 @@ void LogUiAction([[maybe_unused]] const UiAction& action,
                   static_cast<unsigned long>(action.clicks));
             break;
         case ActionKind::kButtonColorCycled:
-            LOG_I(kTag,
-                  "UI BTN %u color -> %s",
-                  action.button_index + 1,
-                  action.color_name);
+            LOG_I(kTag, "UI BTN %u color -> %s", action.button_index + 1, action.color_name);
             break;
         case ActionKind::kResetAll:
             LOG_I(kTag, "UI RESET: cleared buttons, wheel, and draw pad");
@@ -339,6 +411,8 @@ uint32_t PollMouseWithUi(Usb1HostPort& port, MouseUi& ui) noexcept {
             return packet_count;
         }
         if (result == Usb1HostPort::InterruptInResult::kPending) {
+            // Render buffered log lines only during idle gaps between USB mouse reports.
+            g_screen_log.Flush(false);
             continue;
         }
 
@@ -349,6 +423,7 @@ uint32_t PollMouseWithUi(Usb1HostPort& port, MouseUi& ui) noexcept {
                 const auto action =
                     ui.OnMouseInput(report.dx(), report.dy(), report.wheel(), report.buttons());
                 cp15_DSB_barrier();
+                g_screen_log.MarkUiActivity();
                 LogUiAction(action, ui);
 
                 const bool button_or_wheel =
@@ -376,7 +451,8 @@ int main() {
         return 1;
     }
 
-    LOG_I(kTag, "BBB HDMI + USB1 Mouse Interactive Demo (Step 3: GUI + Hot-Plug)");
+    ScreenLogSink screen_log;
+    LOG_I(kTag, "BBB HDMI + USB1 Mouse Interactive Demo (%s)", BuildLogBadge());
 
     Mode mode{};
     if (!EXAMPLES::StartHdmiDisplay(kTag,
@@ -390,7 +466,11 @@ int main() {
     }
     LOG_I(kTag, "HDMI UI active at %ux%u", unsigned(mode.width), unsigned(mode.height));
 
-    MouseUi ui(framebuffer, mode.width, mode.height);
+    MouseUi ui(framebuffer, mode.width, mode.height, BuildLogBadge());
+    g_screen_log.sink = &screen_log;
+    g_screen_log.ui = &ui;
+    g_screen_log.Flush(true);
+
     Usb1HostPort port;
     unsigned session_number = 0;
     unsigned consecutive_bus_faults = 0;
@@ -398,14 +478,17 @@ int main() {
     for (;;) {
         if (!port.Start()) {
             LOG_E(kTag, "Failed to start USB1 host session");
+            g_screen_log.Flush(true);
             return 1;
         }
         CheckLcdcHealth("after USB1 Start");
+        g_screen_log.Flush(true);
 
         ScopedHostSession session_guard(port);
         for (;;) {
-            if (!port.Connect(Usb1HostPort::AttachWait::kUntilAttached)) {
+            if (!port.Connect(Usb1HostPort::AttachWait::kUntilAttached, OnUsbWaitIdle)) {
                 LOG_E(kTag, "USB1 Connect failed");
+                g_screen_log.Flush(true);
                 break;
             }
 
@@ -427,6 +510,8 @@ int main() {
                           session_number,
                           unsigned(probe.device.vendor_id()),
                           unsigned(probe.device.product_id()));
+                    g_screen_log.Flush(true);
+
                     [[maybe_unused]] const uint32_t packets = PollMouseWithUi(port, ui);
                     [[maybe_unused]] const uint32_t online_ms =
                         usb1_example::NowMs() - attached_at_ms;
@@ -440,8 +525,10 @@ int main() {
                           session_number,
                           static_cast<unsigned long>(online_ms),
                           static_cast<unsigned long>(packets));
+                    g_screen_log.Flush(true);
                     if (!port.CanRetrySession()) {
                         LOG_W(kTag, "Bus/VBUS fault detected; restarting USB1 host session");
+                        g_screen_log.Flush(true);
                         break;
                     }
                 } else {
@@ -450,6 +537,7 @@ int main() {
                           session_number,
                           unsigned(probe.device.vendor_id()),
                           unsigned(probe.device.product_id()));
+                    g_screen_log.Flush(true);
                     const auto reason = port.WaitForDisconnect();
                     [[maybe_unused]] const uint32_t online_ms =
                         usb1_example::NowMs() - attached_at_ms;
@@ -458,9 +546,11 @@ int main() {
                           session_number,
                           static_cast<unsigned long>(online_ms),
                           Usb1HostPort::DisconnectReasonName(reason));
+                    g_screen_log.Flush(true);
                     if (reason != Usb1HostPort::DisconnectReason::kDisconnected ||
                         !port.CanRetrySession()) {
                         LOG_W(kTag, "Bus/VBUS fault detected; restarting USB1 host session");
+                        g_screen_log.Flush(true);
                         break;
                     }
                 }
@@ -469,6 +559,7 @@ int main() {
                 port.ResetDeviceState();
                 usb1_example::DelayMs(kDisconnectSettleMs);
                 LOG_I(kTag, "USB1 ready for next hot-plug (VBUS remains ON)");
+                g_screen_log.Flush(true);
                 continue;
             }
 
@@ -476,12 +567,14 @@ int main() {
                 LOG_W(kTag,
                       "Session #%u aborted by bus/VBUS fault; restarting USB1 session",
                       session_number);
+                g_screen_log.Flush(true);
                 break;
             }
 
             LOG_W(kTag,
                   "Session #%u setup interrupted; keeping VBUS ON and waiting again",
                   session_number);
+            g_screen_log.Flush(true);
             port.ResetDeviceState();
             usb1_example::DelayMs(kDisconnectSettleMs);
         }
@@ -490,6 +583,7 @@ int main() {
         ++consecutive_bus_faults;
         if (consecutive_bus_faults >= kMaxConsecutiveBusFaults) {
             LOG_E(kTag, "USB1 bus fault limit reached (%u); stopping", consecutive_bus_faults);
+            g_screen_log.Flush(true);
             return 1;
         }
         usb1_example::DelayMs(kFaultRestartDelayMs);

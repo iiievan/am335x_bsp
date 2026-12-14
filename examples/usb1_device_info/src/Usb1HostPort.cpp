@@ -491,7 +491,8 @@ bool Usb1HostPort::RestartSession(const char* reason, unsigned attempt, unsigned
 
 Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_cause,
                                                          uint32_t vbus_valid_at_ms,
-                                                         AttachWait wait) noexcept {
+                                                         AttachWait wait,
+                                                         IdleCallback on_idle) noexcept {
     const bool settle_vbus = (restart_cause == ConnectOutcome::kVbusFault);
     AttachTracker tracker(settle_vbus, vbus_valid_at_ms);
     bool power_lost = false;
@@ -516,6 +517,7 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_
         }
 
         tracker.SampleLiveLineState(device);
+        if (on_idle != nullptr) on_idle();
         return tracker.IsDebounced();
     };
 
@@ -549,7 +551,8 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_
 
 Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome restart_cause,
                                                              AttachWait wait,
-                                                             StartupTrace& trace) noexcept {
+                                                             StartupTrace& trace,
+                                                             IdleCallback on_idle) noexcept {
     const bool vbus_responded = WaitFor(PortConfig::kVbusRiseTimeoutMs, [this] {
         return (wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kBusErrors) ||
                (wrapper_.STAT.b.DRVVBUS && core_.DEVCTL.b.VBUS == VbusThreshold::kValid);
@@ -573,7 +576,8 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome rest
         wait == AttachWait::kUntilAttached ? "waiting for USB device"
                                            : "waiting for attach (15 s)");
 
-    const ConnectOutcome attach = WaitForAttach(restart_cause, vbus_valid_at_ms, wait);
+    if (on_idle != nullptr) on_idle();
+    const ConnectOutcome attach = WaitForAttach(restart_cause, vbus_valid_at_ms, wait, on_idle);
     if (attach != ConnectOutcome::kReady) {
         return attach;
     }
@@ -659,14 +663,14 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus(StartupTrace& trace) noexcep
     return ConnectOutcome::kReady;
 }
 
-bool Usb1HostPort::Connect(AttachWait wait) noexcept {
+bool Usb1HostPort::Connect(AttachWait wait, IdleCallback on_idle) noexcept {
     ConnectOutcome restart_cause = ConnectOutcome::kReady;
     unsigned vbus_restarts = 0;
     unsigned attempt = 0;
 
     for (;;) {
         StartupTrace trace;
-        ConnectOutcome outcome = WaitForConnection(restart_cause, wait, trace);
+        ConnectOutcome outcome = WaitForConnection(restart_cause, wait, trace, on_idle);
         if (outcome == ConnectOutcome::kReady) {
             outcome = ResetBus(trace);
         }

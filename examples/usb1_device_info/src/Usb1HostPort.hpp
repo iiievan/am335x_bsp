@@ -28,7 +28,9 @@ class Usb1HostPort {
 
     [[nodiscard]] static const char* DisconnectReasonName(DisconnectReason reason) noexcept;
 
-    [[nodiscard]] bool Connect(AttachWait wait = AttachWait::kFifteenSeconds) noexcept;
+    using IdleCallback = void (*)() noexcept;
+    [[nodiscard]] bool Connect(AttachWait wait = AttachWait::kFifteenSeconds,
+                               IdleCallback on_idle = nullptr) noexcept;
     // Blocks until the attached device disconnects or a bus fault occurs.
     [[nodiscard]] DisconnectReason WaitForDisconnect() noexcept;
     // Clears endpoint and address state after disconnect while keeping VBUS active.
@@ -85,10 +87,12 @@ class Usb1HostPort {
 
     [[nodiscard]] ConnectOutcome WaitForConnection(ConnectOutcome restart_cause,
                                                    AttachWait wait,
-                                                   StartupTrace& trace) noexcept;
+                                                   StartupTrace& trace,
+                                                   IdleCallback on_idle) noexcept;
     [[nodiscard]] ConnectOutcome WaitForAttach(ConnectOutcome restart_cause,
                                                uint32_t vbus_valid_at_ms,
-                                               AttachWait wait) noexcept;
+                                               AttachWait wait,
+                                               IdleCallback on_idle) noexcept;
     [[nodiscard]] ConnectOutcome ResetBus(StartupTrace& trace) noexcept;
 
     [[nodiscard]] bool IsBusStable(uint32_t duration_ms) const noexcept;
