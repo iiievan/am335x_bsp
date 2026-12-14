@@ -1,10 +1,15 @@
 set(HDMI_MOUSE_TARGET am335x_hdmi_mouse)
+option(AM335X_HDMI_MOUSE_RAW "Include raw packet bytes in decoded mouse logs" ON)
+option(AM335X_HDMI_MOUSE_BOOT_PROTOCOL "Force HID Boot Protocol (3-byte report without wheel)" OFF)
 
 add_am335x_firmware(${HDMI_MOUSE_TARGET}
     LINKER_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/../common/baremetal_runtime/am335x_baremetal.ld"
     SOURCES src/main.cpp
     LIBRARIES am335x::bsp am335x::baremetal_runtime
-    COMPILE_DEFINITIONS AM335X_BAREMETAL=1
+    COMPILE_DEFINITIONS
+        AM335X_BAREMETAL=1
+        AM335X_HDMI_MOUSE_RAW=$<BOOL:${AM335X_HDMI_MOUSE_RAW}>
+        AM335X_HDMI_MOUSE_BOOT_PROTOCOL=$<BOOL:${AM335X_HDMI_MOUSE_BOOT_PROTOCOL}>
 )
 
 am335x_use_board_init(${HDMI_MOUSE_TARGET} PioInit)

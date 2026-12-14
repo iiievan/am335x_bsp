@@ -14,7 +14,6 @@ int OZONE_CONSOLE_LOG_ENABLED;
 
 void SetRtt(int enabled)
 {
-  Edit.SysVar (VAR_RTT_ENABLED, 1);
   if (OZONE_RTT_ENABLED != 0)
   {
   Project.SetRTT(enabled);
@@ -36,14 +35,13 @@ void OnProjectLoad (void)
   }
 
   Project.SetJLinkScript("../../../tools/AM335x_DDR_Init.jlinkscript");
-  Project.SetOSPlugin ("FreeRTOSPlugin_CA9");
   if (OZONE_JLINK_LOG_ENABLED != 0)
   {
-    Project.SetJLinkLogFile("am335x_freertos_jlink.log");
+    Project.SetJLinkLogFile("am335x_hdmi_mouse_jlink.log");
   }
   if (OZONE_CONSOLE_LOG_ENABLED != 0)
   {
-    Project.SetConsoleLogFile("am335x_freertos_console.log");
+    Project.SetConsoleLogFile("am335x_hdmi_mouse_console.log");
   }
 
   // Вот эти две строки решают проблему неработающего Reset с открытой вкладкой Peripherals

@@ -52,7 +52,9 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/hal/video/EdidReport.cpp
                  src/hal/video/Lcdc.cpp
                  src/hal/video/Tda19988.cpp
-                 src/drivers/touch_sensors/Mpi7002.cpp
+                 src/drivers/hid/HidMouse.cpp
+                 src/drivers/hid/HidMouse.cpp
+            src/drivers/touch_sensors/Mpi7002.cpp
                  src/hal/EDMA/periph/UartBackend.hpp
                  src/hal/EDMA/EDMA.cpp
                  src/hal/MMCSD/MMCSD.hpp

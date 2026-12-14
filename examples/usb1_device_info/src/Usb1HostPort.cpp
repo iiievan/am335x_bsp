@@ -570,7 +570,8 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome rest
         kTag,
         "VBUS valid, DRVVBUS=%u; %s",
         unsigned(wrapper_.STAT.b.DRVVBUS),
-        wait == AttachWait::kUntilAttached ? "waiting for USB device" : "waiting for attach (15 s)");
+        wait == AttachWait::kUntilAttached ? "waiting for USB device"
+                                           : "waiting for attach (15 s)");
 
     const ConnectOutcome attach = WaitForAttach(restart_cause, vbus_valid_at_ms, wait);
     if (attach != ConnectOutcome::kReady) {
@@ -719,20 +720,32 @@ bool Usb1HostPort::WaitEp0Phase(Ep0Phase phase, uint16_t command) noexcept {
 
     // Read CSR0 after the wrapper event as well, in case it arrived after the first read.
     const uint16_t csr = core_.EP0.CSR0.reg;
+    const auto fail = [this, phase](const char* reason) noexcept {
+        LogEp0Failure(phase, reason);
+        if (core_.EP0.CSR0.reg & (HostCsr0::kRxReady | HostCsr0::kTxReady)) {
+            MUSB_CSR0_HOST_reg_t flush{};
+            flush.b.FLUSHFIFO = 1;
+            core_.EP0.CSR0.reg = flush.reg;
+        }
+        core_.EP0.CSR0.reg = 0;  // Clear W0C RXSTALL/ERROR/NAKTIMEOUT for subsequent EP0 transfers.
+        wrapper_.IRQSTAT0.reg = WrapperIrq0::kEp0;
+        return false;
+    };
+
     if (const char* reason = PortErrorReason(bus_events | wrapper_.IRQSTAT1.reg)) {
-        return LogEp0Failure(phase, reason);
+        return fail(reason);
     }
     if (csr & HostCsr0::kRxStall) {
-        return LogEp0Failure(phase, "STALL");
+        return fail("STALL");
     }
     if (csr & HostCsr0::kEp0Error) {
-        return LogEp0Failure(phase, "controller transaction error");
+        return fail("controller transaction error");
     }
     if (csr & HostCsr0::kNakTimeout) {
-        return LogEp0Failure(phase, "NAK limit reached");
+        return fail("NAK limit reached");
     }
     if (!completed) {
-        return LogEp0Failure(phase, "500 ms timeout");
+        return fail("500 ms timeout");
     }
 
     const bool bad_data_in = (phase == Ep0Phase::kDataIn) && !(csr & HostCsr0::kRxReady);
@@ -741,7 +754,7 @@ bool Usb1HostPort::WaitEp0Phase(Ep0Phase phase, uint16_t command) noexcept {
     const bool bad_tx =
         (phase == Ep0Phase::kSetup || phase == Ep0Phase::kStatusOut) && (csr & HostCsr0::kTxReady);
     if (bad_data_in || bad_status_in || bad_tx) {
-        return LogEp0Failure(phase, "unexpected CSR0 state");
+        return fail("unexpected CSR0 state");
     }
 
     wrapper_.IRQSTAT0.reg = WrapperIrq0::kEp0;

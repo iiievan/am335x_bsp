@@ -1,50 +1,55 @@
-# HDMI Mouse (Шаг 1: Hot-Plug / Cold-Plug USB1) на BeagleBone Black Rev C
+# HDMI Mouse (Шаг 2: HID Report Descriptor + координаты, кнопки, колесо + Hot-Plug)
 
-Базовый пример для пошаговой отладки USB-мыши (например, Logitech B100
-`046D:C077`) на порту **USB1 Type-A** через **SEGGER RTT**. На первом шаге
-экран HDMI не требуется: пример проверяет стабильность холодного и горячего
-подключения/отключения, чтение Device Descriptor и разбор Configuration
-Descriptor без сброса питания `VBUS` между обычными переподключениями.
+Пример работает с USB HID-мышью (проверено на Logitech B100 `046D:C077`) на
+порту **USB1 Type-A** через **SEGGER RTT**. На этом шаге к стабильному
+холодному и горячему переподключению добавлены:
+
+* транспортно-независимый драйвер [`DRIVERS::HID::HidMouse`](../../src/drivers/hid/HidMouse.hpp)
+  (готов к переиспользованию поверх будущего HCD и TinyUSB);
+* `SET_CONFIGURATION`, чтение и hex-дамп **HID Report Descriptor** (46 байт у B100),
+  `SET_IDLE(0)` и опциональный `SET_PROTOCOL(Boot)`;
+* опрос Low-Speed `Interrupt IN` (`EP1`, `maxPacket <= 8`) с разбором кнопок
+  (`L`/`R`/`M`), относительных смещений `(dx, dy)`, колеса прокрутки (`wh`)
+  и накопленной позиции `pos=(x,y)`.
+
+## Параметры CMake
+
+| Параметр | По умолчанию | Назначение |
+|---|---|---|
+| `AM335X_HDMI_LOG` | `RTT` | Канал вывода: `RTT`, `UART0` или `BOTH` |
+| `AM335X_HDMI_MOUSE_RAW` | `ON` | Добавлять сырые байты пакета `raw=...` в строку лога |
+| `AM335X_HDMI_MOUSE_BOOT_PROTOCOL` | `OFF` | При `ON` отправляет `SET_PROTOCOL(Boot)` (3 байта без колеса); при `OFF` используется родной Report Protocol (4 байта с колесом на B100) |
 
 ## Сборка и запуск
 
-1. Настрой и собери цель `am335x_hdmi_mouse` в **AM335x Debug**:
-   ```bash
-   cmake --preset debug
-   cmake --build --preset hdmi-mouse-debug
-   ```
-   Канал лога задаётся общим параметром `AM335X_HDMI_LOG` (`RTT`, `UART0` или `BOTH`,
-   по умолчанию `RTT`).
-2. Открой проект Ozone [`ozone/am335x_hdmi_mouse.jdebug`](ozone/am335x_hdmi_mouse.jdebug),
-   нажми **Download & Reset**, открой **RTT Terminal** (канал 0) и нажми **Go**.
+```bash
+cmake --preset debug
+cmake --build --preset hdmi-mouse-debug
+```
 
-## Что проверять на железе (Logitech B100)
+Также доступны пресеты `hdmi-mouse-relwithdebinfo` и `hdmi-mouse-release`.
 
-1. **Холодное подключение (cold-plug):** воткни мышь в `USB1 Type-A` до запуска
-   прошивки. В RTT должны появиться:
-   * `USB1 Host session started (... HSENABLE=0)`
-   * `VBUS valid, DRVVBUS=1; waiting for USB device`
-   * `Device attached, reset complete, low-speed`
+Открой проект Ozone:
+* Debug: [`ozone/am335x_hdmi_mouse.jdebug`](ozone/am335x_hdmi_mouse.jdebug)
+* RelWithDebInfo: [`ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug`](ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug)
+
+После **Download & Reset** открой **RTT Terminal** (канал 0) и нажми **Go**.
+
+## Что проверить на железе (Logitech B100)
+
+1. При подключении (холодном или горячем) в RTT появляются:
    * `Device descriptor: VID:PID=046D:C077 ...`
-   * `Configuration: ...` и строка `Interface 0 ... class=03/01/02 ... [HID Boot Mouse]`
-     вместе с `Endpoint 0x81 (Interrupt IN) maxPacket=4 bInterval=10`
-   * `Session #1 online (VID:PID=046D:C077) - unplug to test hot-disconnect`
-2. **Горячее отключение (hot-unplug):** выдерни мышь из порта. В RTT сразу
-   появятся:
-   * `USB1 device disconnected (IRQ1=... DEVCTL=19 ... DRVVBUS=1)`
-   * `Session #1 ended after ... ms (disconnected)`
-   * `USB1 ready for next hot-plug (VBUS remains ON)`
-3. **Многократное горячее переподключение:** воткни и выдерни мышь 3–5 раз подряд
-   (в том числе быстро и с паузами). Номер сессии должен расти (`Session #2`,
-   `Session #3`...), адрес EP0 каждый раз сбрасываться в `0` после `ResetBus()`,
-   а `VBUS` оставаться стабильно включённым без `VBUS_ERROR`.
-
-## Что дальше
-
-После подтверждения стабильного hot-plug/cold-plug в RTT:
-1. Добавить `SET_CONFIGURATION`, `SET_IDLE(0)` / `SET_PROTOCOL(0)` и опрос
-   Low-Speed `Interrupt IN` (поддержка `Speed::kLow` в `ConfigureInterruptIn`
-   уже добавлена) для вывода координат `(dx, dy)` и кнопок в RTT.
-2. Подключить `StartHdmiDisplay` и вывести курсор с экранными кнопками на HDMI.
-3. Перенести USB1 на прерывания `AINTC` (`IRQ 19`) и подключить собственный HCD
-   под TinyUSB.
+   * `Interface 0 alt=0 class=03/01/02 eps=1 [HID Boot Mouse]`
+   * `SET_CONFIGURATION(1)`
+   * `GET_DESCRIPTOR(Report) interface=0 length=46` и дамп 46 байт Report Descriptor
+   * `SET_IDLE(interface=0, 0) OK`
+   * `Interrupt IN 0x81 -> local RX EP1, max=4 interval=10 frame(s)`
+   * `Session #1 mouse ready (VID:PID=046D:C077) - move, click, or unplug`
+2. При движении мышью, кликах ЛКМ/ПКМ/СКМ и вращении колеса идут строки:
+   ```text
+   [I][mouse]: btn=L-- [L:DOWN] dx=+0 dy=+0 wh=+0 pos=(12,-8) wh_tot=0 raw=01 00 00 00
+   [I][mouse]: btn=L-- dx=+5 dy=-3 wh=+0 pos=(17,-11) wh_tot=0 raw=01 05 FD 00
+   [I][mouse]: btn=--- [L:UP] dx=+0 dy=+0 wh=+0 pos=(17,-11) wh_tot=0 raw=00 00 00 00
+   ```
+3. При выдёргивании мыши сессия чисто завершается со статистикой пакетов,
+   `VBUS` остаётся включённым, и следующее подключение открывает `Session #2`.

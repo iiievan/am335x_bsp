@@ -51,6 +51,18 @@
       "targets": ["am335x_hdmi_mouse"]
     },
     {
+      "name": "hdmi-mouse-relwithdebinfo",
+      "displayName": "HDMI Mouse (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_hdmi_mouse"]
+    },
+    {
+      "name": "hdmi-mouse-release",
+      "displayName": "HDMI Mouse (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_hdmi_mouse"]
+    },
+    {
       "name": "hdmi-touch-debug",
       "displayName": "HDMI Touch (Debug)",
       "configurePreset": "debug",
