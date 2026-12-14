@@ -113,6 +113,13 @@ SECTIONS
         __perf_data_end = .;
     } > DDR
 
+    .framebuffer (NOLOAD) : ALIGN(64) {
+        __framebuffer_start = .;
+        *(.framebuffer .framebuffer.*)
+        . = ALIGN(64);
+        __framebuffer_end = .;
+    } > DDR
+
     /* ============================================================ */
     /* Stacks */
     /* ============================================================ */

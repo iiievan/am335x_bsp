@@ -17,7 +17,7 @@
 #define INTC_SYSCONFIG_OFFSET 0x0010
 #define INTC_IDLE_OFFSET 0x0014
 #define INTC_THRESHOLD_OFFSET 0x0068
-#define INTC_IRQ_PRIORITY_OFFSET 0x0070
+#define INTC_IRQ_PRIORITY_OFFSET 0x0060
 #define INTC_CONTROL_OFFSET 0x0048
 #define INTC_SIR_IRQ_OFFSET 0x0040
 
@@ -27,8 +27,10 @@
 
 /* Priority masking for AM335x INTC */
 /* INTC doesn't have hardware priorities, so we implement software masking */
-#define INTC_PRIORITY_THRESHOLD_MIN 0x00 /* All interrupts enabled */
-#define INTC_PRIORITY_THRESHOLD_MAX 0xFF /* All interrupts masked */
+#define INTC_PRIORITY_THRESHOLD_UNMASK 0xFF /* Disable threshold: all interrupts enabled */
+#define INTC_PRIORITY_THRESHOLD_MASK_ALL 0x00 /* Mask all priorities 0..63 */
+#define INTC_PRIORITY_THRESHOLD_MIN 0x00
+#define INTC_PRIORITY_THRESHOLD_MAX 0xFF
 
 /*
  * INTC Threshold Register:

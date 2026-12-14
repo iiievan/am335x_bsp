@@ -85,6 +85,24 @@
       "displayName": "USB1 Device Info (RelWithDebInfo)",
       "configurePreset": "relwithdebinfo",
       "targets": ["am335x_usb1_device_info"]
+    },
+    {
+      "name": "hdmi-mouse-tinyusb-debug",
+      "displayName": "HDMI Mouse TinyUSB (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_hdmi_mouse_tinyusb"]
+    },
+    {
+      "name": "hdmi-mouse-tinyusb-relwithdebinfo",
+      "displayName": "HDMI Mouse TinyUSB (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_hdmi_mouse_tinyusb"]
+    },
+    {
+      "name": "hdmi-mouse-tinyusb-release",
+      "displayName": "HDMI Mouse TinyUSB (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_hdmi_mouse_tinyusb"]
     }
   ]
 }

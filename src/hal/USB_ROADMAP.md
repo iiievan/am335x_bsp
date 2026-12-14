@@ -71,10 +71,10 @@
 
 > Вклинить TinyUSB в BSP, написать собственный HCD-адаптер для `USB1` и полностью закрыть задачу тач-панели под FreeRTOS.
 
-* [ ] **Подключение `thirdparty/tinyusb` и подготовка FreeRTOS:**
+* [x] **Подключение `thirdparty/tinyusb` (v0.21.0) и подготовка FreeRTOS (`configSUPPORT_STATIC_ALLOCATION 1`, фикс `INTC_THRESHOLD`):**
   * Добавить TinyUSB как CMake-цель с пользовательским `tusb_config.h` (`CFG_TUH_ENABLED=1`, `CFG_TUSB_OS=OPT_OS_FREERTOS` / `OPT_OS_NONE` для bare-metal тестов).
   * Включить `configSUPPORT_STATIC_ALLOCATION 1` в `FreeRTOSConfig.h` и добавить статические хуки Idle/Timer задач.
-* [ ] **Собственный C++ адаптер `HCD` (`src/hal/USB/tusb_hcd_am335x.cpp`):**
+* [x] **Собственный C++ адаптер `HCD` (`src/hal/USB/tusb_hcd_am335x.{hpp,cpp}`):**
   * Реализовать минимальный контракт TinyUSB Host (`hcd_init`, `hcd_int_enable/disable`, `hcd_int_handler`, `hcd_port_connect_status`, `hcd_port_reset/reset_end`, `hcd_port_speed_get`, `hcd_setup_send`, `hcd_edpt_open`, `hcd_edpt_xfer`, `hcd_edpt_abort_xfer`, `hcd_device_close`).
   * Поддержать все базовые типы передач в PIO: `Control` (IN, **OUT с данными**, NoData), `Interrupt IN/OUT`, `Bulk IN/OUT`.
   * Заложить заполнение `TXHUBADDR`/`TXHUBPORT` и `RXHUBADDR`/`RXHUBPORT` для будущей работы через USB-хабы.
@@ -163,8 +163,8 @@
 | Этап | Модуль | Порт / Слой | Ключевой результат | Статус |
 | :--- | :--- | :--- | :--- | :--- |
 | **0** | Bring-up `USB1` + `MPI7002` | `USB1` (PIO polling) | Живые координаты тача, VBUS-recovery, `USB.hpp` | **Готово** |
-| **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | **На проверке** |
-| **2** | TinyUSB + свой **HCD** + Touch | `USB1` (Host + FreeRTOS) | Свой HCD-адаптер, `MPI7002` в очереди FreeRTOS | План |
+| **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | **Готово** |
+| **2** | TinyUSB + свой **HCD** + Mouse/Touch | `USB1` (Host + FreeRTOS) | Свой HCD-адаптер, `examples/hdmi_mouse_tinyusb` (HID/Hub + HDMI UI) | **Готово** |
 | **3** | TinyUSB + свой **DCD** + CDC | `USB0` (Device + FreeRTOS) | Свой DCD-адаптер, VCP логи и CLI по USB | План |
 | **4** | HID, MSC (microSD), Composite | `USB0` (TinyUSB Device) | Запись `MLO`/`APP.BIN` как на флешку + арбитраж SD | План |
 | **5** | Хабы, MSC, Bluetooth, Wi-Fi | `USB1` (TinyUSB Host) | Полная хост-периферия, обновление с флешки, сеть | План |

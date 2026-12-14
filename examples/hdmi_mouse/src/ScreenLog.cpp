@@ -2,6 +2,12 @@
 
 #include <cstring>
 
+#if defined(AM335X_FREERTOS)
+#include "FreeRTOS.h"
+#include "task.h"
+extern "C" volatile uint32_t ulPortInterruptNesting;
+#endif
+
 namespace hdmi_mouse {
 namespace {
 
@@ -92,6 +98,11 @@ void ScreenLogSink::Dispatch(void* context, log_level_t level, const char* data,
 void ScreenLogSink::Push(log_level_t level, const char* data, size_t size) noexcept {
     if (IsExceptionMode() || writing_ || data == nullptr || size == 0) return;
     if (level == LOG_LEVEL_NONE || level > LOG_LEVEL_INFO) return;
+#if defined(AM335X_FREERTOS)
+    if (ulPortInterruptNesting != 0u) return;
+    const bool use_crit = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
+    if (use_crit) taskENTER_CRITICAL();
+#endif
 
     writing_ = true;
     for (size_t i = 0; i + 1 < kVisibleLines; ++i) {
@@ -102,13 +113,25 @@ void ScreenLogSink::Push(log_level_t level, const char* data, size_t size) noexc
     CompactLogLine(data, size, newest.text, sizeof(newest.text));
     ++sequence_;
     writing_ = false;
+
+#if defined(AM335X_FREERTOS)
+    if (use_crit) taskEXIT_CRITICAL();
+#endif
 }
 
 uint32_t ScreenLogSink::Snapshot(ScreenLogLine (&out)[kVisibleLines]) const noexcept {
+#if defined(AM335X_FREERTOS)
+    const bool use_crit = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
+    if (use_crit) taskENTER_CRITICAL();
+#endif
     for (size_t i = 0; i < kVisibleLines; ++i) {
         out[i] = lines_[i];
     }
-    return sequence_;
+    const uint32_t seq = sequence_;
+#if defined(AM335X_FREERTOS)
+    if (use_crit) taskEXIT_CRITICAL();
+#endif
+    return seq;
 }
 
 }  // namespace hdmi_mouse

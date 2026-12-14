@@ -196,6 +196,8 @@ target_compile_definitions(am335x_bsp
         >
 )
 
+include(AddTinyUsb)
+
 if(AM335X_BSP_BUILD_EXAMPLES)
     include(AddAm335xFirmware)
     add_subdirectory(examples)

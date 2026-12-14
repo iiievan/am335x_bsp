@@ -154,9 +154,10 @@ Lcdc::Status Lcdc::start(const Mode& mode,
     set_timing(regs, mode);
 
     // A 32-byte palette header selects true color; pixel DMA then
-    // operates in data-only mode. Example keeps both buffers uncached.
-    alignas(32) static uint16_t palette[16]{0x4000};
+    // operates in data-only mode. Clean D-cache lines so cached DDR (e.g. FreeRTOS) works too.
+    alignas(64) static uint16_t palette[16]{0x4000};
     const auto palette_address = reinterpret_cast<uintptr_t>(palette);
+    cp15_D_cache_clean_buff(static_cast<unsigned int>(palette_address), sizeof(palette));
     regs.LCDDMA_FB0_BASE.reg = static_cast<uint32_t>(palette_address);
     // Only bits [31:2] are implemented. Use the word containing the last palette byte.
     regs.LCDDMA_FB0_CEILING.reg =
@@ -176,6 +177,8 @@ Lcdc::Status Lcdc::start(const Mode& mode,
     regs.RASTER_CTRL.reg = control.reg;
     if (!ready) return Status::PaletteTimeout;
 
+    cp15_D_cache_clean_buff(static_cast<unsigned int>(address),
+                            static_cast<unsigned int>(frame_pixels * sizeof(*pixels)));
     regs.IRQSTATUS.reg = all_irq_sources;
     regs.LCDDMA_FB0_BASE.reg = static_cast<uint32_t>(address);
     // Rev 2 data-only scanout uses the aligned byte address past the frame.

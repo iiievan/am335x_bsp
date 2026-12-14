@@ -72,6 +72,7 @@ add_subdirectory(freertos)
 
 add_subdirectory(hdmi_bars)
 add_subdirectory(hdmi_mouse)
+add_subdirectory(hdmi_mouse_tinyusb)
 add_subdirectory(hdmi_touch)
 add_subdirectory(usb1_device_info)
 

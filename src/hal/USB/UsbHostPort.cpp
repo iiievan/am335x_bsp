@@ -679,6 +679,7 @@ bool UsbHostPort::Connect(AttachWait wait, IdleCallback on_idle) noexcept {
     ConnectOutcome restart_cause = ConnectOutcome::kReady;
     unsigned vbus_restarts = 0;
     unsigned hostmode_restarts = 0;
+    unsigned disconnect_retries = 0;
     unsigned attempt = 0;
 
     for (;;) {
@@ -696,7 +697,16 @@ bool UsbHostPort::Connect(AttachWait wait, IdleCallback on_idle) noexcept {
         }
         if (outcome == ConnectOutcome::kDisconnected) {
             if (wait == AttachWait::kFifteenSeconds) {
-                return LogPortFailure("device disconnected before EP0");
+                if (disconnect_retries >= PortTimings::kMaxVbusRestarts) {
+                    return LogPortFailure("device disconnected before EP0");
+                }
+                ++disconnect_retries;
+                LOG_W(kTag,
+                      "%s disconnected during attach/reset (retry %u/%u)",
+                      PortName(port_),
+                      disconnect_retries,
+                      PortTimings::kMaxVbusRestarts);
+                continue;
             }
             LOG_W(kTag, "%s disconnected during attach/reset; waiting again", PortName(port_));
             continue;
@@ -966,9 +976,11 @@ InterruptInResult UsbHostPort::PollInterruptIn(uint8_t* buffer,
         return InterruptInResult::kFailed;
     }
 
-    // Consume latched RX_EP interrupt flag if IRQ mode is active.
+    // Consume latched RX_EP interrupt flag without touching CPSR when idle.
     const uint32_t rx_irq_bit = WrapperIrq0::RxEp(ep_in_.local_ep());
-    (void)TakeIrq0(rx_irq_bit);
+    if (use_irq_ && ((irq0_latched_ & rx_irq_bit) != 0u)) {
+        (void)TakeIrq0(rx_irq_bit);
+    }
 
     const uint16_t csr = ep_in_.ReadRxCsr();
     if (csr & HostRxCsr::kHardErrors) {

@@ -43,7 +43,7 @@
     .equ INTC_SIR_FIQ,      0x0044      @ Смещение регистра SIR_FIQ
     .equ INTC_CONTROL,      0x0048      @ Смещение регистра CONTROL
     .equ INTC_THRESHOLD,    0x0068      @ Смещение регистра THRESHOLD
-    .equ INTC_IRQ_PRIORITY, 0x0070      @ Смещение регистра IRQ_PRIORITY
+    .equ INTC_IRQ_PRIORITY, 0x0060      @ Смещение регистра IRQ_PRIORITY
 
     .equ ADDR_SIR_IRQ,      (SOC_AINTC_REGS + INTC_SIR_IRQ)
     .equ ADDR_SIR_FIQ,      (SOC_AINTC_REGS + INTC_SIR_FIQ)

@@ -28,7 +28,7 @@
 #define configUSE_QUEUE_SETS 1
 
 /* Memory allocation */
-#define configSUPPORT_STATIC_ALLOCATION 0
+#define configSUPPORT_STATIC_ALLOCATION 1
 #define configSUPPORT_DYNAMIC_ALLOCATION 1
 #define configTOTAL_HEAP_SIZE ((size_t)(512 * 1024))
 #define configAPPLICATION_ALLOCATED_HEAP 0
@@ -56,9 +56,9 @@
 
 /* AM335x INTC specific configuration */
 /* INTC doesn't have true priorities, so we define these for compatibility */
-#define portUNMASK_VALUE 0x00 /* Enable all interrupts */
-#define configKERNEL_INTERRUPT_PRIORITY 0
-#define configMAX_API_CALL_INTERRUPT_PRIORITY 0xFF /* Mask all interrupts in critical sections */
+#define portUNMASK_VALUE 0xFF /* AM335x INTC_THRESHOLD=0xFF disables threshold (unmask all) */
+#define configKERNEL_INTERRUPT_PRIORITY 63
+#define configMAX_API_CALL_INTERRUPT_PRIORITY 0x00 /* AM335x INTC_THRESHOLD=0x00 masks 0..63 */
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY configMAX_API_CALL_INTERRUPT_PRIORITY
 #define configMAX_IRQ_VECTORS 128
 #define configMAX_IRQ_PRIORITIES 128
@@ -83,5 +83,10 @@
 /* Tick interrupt setup */
 extern void vSetupTickInterrupt(void);
 #define configSETUP_TICK_INTERRUPT() vSetupTickInterrupt()
+
+/* Compatibility helper for TinyUSB osal_freertos.h (FreeRTOS V9 lacks pdTICKS_TO_MS) */
+#ifndef pdTICKS_TO_MS
+#define pdTICKS_TO_MS(xTicks) ((uint32_t)(((uint64_t)(xTicks) * 1000u) / configTICK_RATE_HZ))
+#endif
 
 #endif /* FREERTOS_CONFIG_H */
