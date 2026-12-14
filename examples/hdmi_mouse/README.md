@@ -1,24 +1,37 @@
-# HDMI Mouse (Шаг 2: HID Report Descriptor + координаты, кнопки, колесо + Hot-Plug)
+# HDMI Mouse (Шаг 3: Интерактивный HDMI-интерфейс + USB1 мышь + Hot-Plug)
 
-Пример работает с USB HID-мышью (проверено на Logitech B100 `046D:C077`) на
-порту **USB1 Type-A** через **SEGGER RTT**. На этом шаге к стабильному
-холодному и горячему переподключению добавлены:
+Пример объединяет вывод HDMI (`TDA19988` + `LCDC` в `RGB565`) и USB1 Host
+для HID-мыши (проверено на Logitech B100 `046D:C077`) с полным холодным и
+горячим переподключением без сброса `VBUS`.
 
-* транспортно-независимый драйвер [`DRIVERS::HID::HidMouse`](../../src/drivers/hid/HidMouse.hpp)
-  (готов к переиспользованию поверх будущего HCD и TinyUSB);
-* `SET_CONFIGURATION`, чтение и hex-дамп **HID Report Descriptor** (46 байт у B100),
-  `SET_IDLE(0)` и опциональный `SET_PROTOCOL(Boot)`;
-* опрос Low-Speed `Interrupt IN` (`EP1`, `maxPacket <= 8`) с разбором кнопок
-  (`L`/`R`/`M`), относительных смещений `(dx, dy)`, колеса прокрутки (`wh`)
-  и накопленной позиции `pos=(x,y)`.
+## Что на экране
+
+* **Верхняя панель статуса:**
+  * статус USB1: оранжевый `WAITING USB MOUSE` при отсутствии мыши и зелёный
+    `USB OK #N VID:PID` после энумерации;
+  * индикаторы удержания кнопок `[L] [M] [R]` и текущие координаты `X:.... Y:....`.
+* **4 интерактивные кнопки (`BTN 1`, `BTN 2`, `BTN 3`, `RESET`):**
+  * подсветка рамки при наведении курсора (hover);
+  * **ЛКМ** по `BTN 1..3` — переключение состояния `ON`/`OFF` и счётчик кликов `#N`;
+  * **ПКМ** по `BTN 1..3` — циклическая смена цвета кнопки (`BLUE` / `GREEN` / `AMBER` / `VIOLET` / `CYAN`);
+  * **ЛКМ** по `RESET` — сброс всех кнопок, счётчиков, шкалы колеса и очистка поля рисования.
+* **Поле рисования (`DRAW PAD`):**
+  * **ЛКМ** рисует бирюзовым, **ПКМ** — жёлтым, **СКМ** (нажатие колеса) в любом
+    месте экрана центрирует курсор;
+  * **колесо прокрутки** плавно двигает нижнюю шкалу `WHEEL` и меняет радиус кисти (`1..5`).
+* **Горячее отключение / подключение:** при выдёргивании мыши курсор чисто
+  восстанавливает фон под собой и исчезает, статус меняется на `WAITING USB MOUSE`,
+  а нарисованное и состояния кнопок сохраняются. При повторном втыкании курсор
+  сразу возвращается на экран без перезапуска видео или `VBUS`.
 
 ## Параметры CMake
 
 | Параметр | По умолчанию | Назначение |
 |---|---|---|
-| `AM335X_HDMI_LOG` | `RTT` | Канал вывода: `RTT`, `UART0` или `BOTH` |
-| `AM335X_HDMI_MOUSE_RAW` | `ON` | Добавлять сырые байты пакета `raw=...` в строку лога |
-| `AM335X_HDMI_MOUSE_BOOT_PROTOCOL` | `OFF` | При `ON` отправляет `SET_PROTOCOL(Boot)` (3 байта без колеса); при `OFF` используется родной Report Protocol (4 байта с колесом на B100) |
+| `AM335X_HDMI_LOG` | `RTT` | Канал лога: `RTT`, `UART0` или `BOTH` |
+| `AM335X_HDMI_MOUSE_RAW` | `ON` | Добавлять сырые байты `raw=...` в логи мыши |
+| `AM335X_HDMI_MOUSE_LOG_MOVES` | `OFF` | При `OFF` в лог идут клики, колесо, действия UI и hot-plug; при `ON` также каждое перемещение мыши |
+| `AM335X_HDMI_MOUSE_BOOT_PROTOCOL` | `OFF` | При `ON` включает 3-байтовый Boot Protocol без колеса |
 
 ## Сборка и запуск
 
@@ -27,29 +40,8 @@ cmake --preset debug
 cmake --build --preset hdmi-mouse-debug
 ```
 
-Также доступны пресеты `hdmi-mouse-relwithdebinfo` и `hdmi-mouse-release`.
+Также доступны `hdmi-mouse-relwithdebinfo` и `hdmi-mouse-release` (упакует `MLO` + `APP.BIN` для microSD).
 
-Открой проект Ozone:
+Проекты Ozone:
 * Debug: [`ozone/am335x_hdmi_mouse.jdebug`](ozone/am335x_hdmi_mouse.jdebug)
 * RelWithDebInfo: [`ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug`](ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug)
-
-После **Download & Reset** открой **RTT Terminal** (канал 0) и нажми **Go**.
-
-## Что проверить на железе (Logitech B100)
-
-1. При подключении (холодном или горячем) в RTT появляются:
-   * `Device descriptor: VID:PID=046D:C077 ...`
-   * `Interface 0 alt=0 class=03/01/02 eps=1 [HID Boot Mouse]`
-   * `SET_CONFIGURATION(1)`
-   * `GET_DESCRIPTOR(Report) interface=0 length=46` и дамп 46 байт Report Descriptor
-   * `SET_IDLE(interface=0, 0) OK`
-   * `Interrupt IN 0x81 -> local RX EP1, max=4 interval=10 frame(s)`
-   * `Session #1 mouse ready (VID:PID=046D:C077) - move, click, or unplug`
-2. При движении мышью, кликах ЛКМ/ПКМ/СКМ и вращении колеса идут строки:
-   ```text
-   [I][mouse]: btn=L-- [L:DOWN] dx=+0 dy=+0 wh=+0 pos=(12,-8) wh_tot=0 raw=01 00 00 00
-   [I][mouse]: btn=L-- dx=+5 dy=-3 wh=+0 pos=(17,-11) wh_tot=0 raw=01 05 FD 00
-   [I][mouse]: btn=--- [L:UP] dx=+0 dy=+0 wh=+0 pos=(17,-11) wh_tot=0 raw=00 00 00 00
-   ```
-3. При выдёргивании мыши сессия чисто завершается со статистикой пакетов,
-   `VBUS` остаётся включённым, и следующее подключение открывает `Session #2`.

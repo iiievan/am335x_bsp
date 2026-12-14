@@ -885,15 +885,30 @@ Usb1HostPort::InterruptInResult Usb1HostPort::PollInterruptIn(uint8_t* buffer,
     received = 0;
     if (interrupt_in_max_packet_ == 0) return InterruptInResult::kFailed;
 
-    if (const char* reason =
-            PortErrorReason(wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents)) {
-        LogPortFailure(reason);
+    const uint32_t bus_events = wrapper_.IRQSTATRAW1.reg & WrapperIrq1::kFailureEvents;
+    if (bus_events & WrapperIrq1::kBusErrors) {
+        LogPortFailure(PortErrorReason(bus_events));
         return InterruptInResult::kFailed;
     }
     MUSB_DEVCTL_reg_t devctl{};
     devctl.reg = core_.DEVCTL.reg;
-    if (!devctl.b.HOSTMODE || !IsVbusValid(devctl)) {
-        LogPortFailure("USB1 lost Host mode or VBUS in Interrupt IN");
+    if (!IsVbusValid(devctl)) {
+        LogPortFailure("USB1 lost VBUS in Interrupt IN");
+        return InterruptInResult::kFailed;
+    }
+    if ((bus_events & WrapperIrq1::kDisconnect) || !devctl.b.HOSTMODE) {
+        const uint32_t raw_irq1 = wrapper_.IRQSTATRAW1.reg;
+        LOG_I(kTag,
+              "USB1 device disconnected in Interrupt IN "
+              "(IRQ0=%08lX IRQ1=%08lX DEVCTL=%02X POWER=%02X DRVVBUS=%u)",
+              static_cast<unsigned long>(wrapper_.IRQSTATRAW0.reg),
+              static_cast<unsigned long>(raw_irq1),
+              unsigned(devctl.reg),
+              unsigned(core_.POWER.reg),
+              unsigned(wrapper_.STAT.b.DRVVBUS));
+        if (raw_irq1 & WrapperIrq1::kDisconnect) {
+            wrapper_.IRQSTAT1.reg = WrapperIrq1::kDisconnect;
+        }
         return InterruptInResult::kFailed;
     }
 

@@ -4,15 +4,23 @@
 
 #include "BoardInit.hpp"
 #include "DeviceEnumerator.hpp"
+#include "HdmiDisplay.hpp"
+#include "MouseUi.hpp"
 #include "Time.hpp"
 #include "Usb1HostPort.hpp"
 #include "UsbSpec.hpp"
 #include "drivers/hid/HidMouse.hpp"
 #include "log/log.h"
+#include "regs/REGS.hpp"
+#include "startup/cp15.h"
 
 namespace {
 
 using DRIVERS::HID::HidMouse;
+using HAL::VIDEO::Mode;
+using hdmi_mouse::ActionKind;
+using hdmi_mouse::MouseUi;
+using hdmi_mouse::UiAction;
 using usb1_example::ConfigurationHeader;
 using usb1_example::DescriptorType;
 using usb1_example::DeviceDescriptor;
@@ -24,6 +32,9 @@ using usb1_example::SpeedName;
 using usb1_example::Usb1HostPort;
 
 constexpr char kTag[] = "hdmi_mouse";
+constexpr size_t kPixels = size_t(HAL::VIDEO::max_width) * HAL::VIDEO::max_height;
+alignas(64) uint16_t framebuffer[kPixels] __attribute__((section(".framebuffer")));
+
 constexpr uint8_t kAssignedDeviceAddress = 1;
 constexpr uint8_t kDefaultConfigurationIndex = 0;
 constexpr uint8_t kDescriptorHid = 0x21;
@@ -41,6 +52,22 @@ struct MouseProbe {
     bool has_boot_mouse = false;
     HidMouse::BootMouseEndpoint endpoint{};
 };
+
+void PaintInitialFrame(const Mode& mode, uint16_t* pixels) noexcept {
+    MouseUi initial_ui(pixels, mode.width, mode.height);
+    initial_ui.DrawInitialScene();
+}
+
+void CheckLcdcHealth([[maybe_unused]] const char* stage) noexcept {
+    const REGS::LCDC::LCDC_IRQ_reg_t irq{REGS::LCDC::AM335X_LCDC->IRQSTATUS_RAW.reg};
+    if (irq.b.FIFO_UNDERFLOW || irq.b.SYNC_LOST) {
+        LOG_W(kTag,
+              "LCDC alert at %s (IRQ_RAW=%08lX RASTER_CTRL=%08lX)",
+              stage,
+              static_cast<unsigned long>(irq.reg),
+              static_cast<unsigned long>(REGS::LCDC::AM335X_LCDC->RASTER_CTRL.reg));
+    }
+}
 
 void FormatHexDump(const uint8_t* bytes, size_t length, char* out) noexcept {
     constexpr char kHex[] = "0123456789ABCDEF";
@@ -235,7 +262,6 @@ bool ProbeAttachedDevice(Usb1HostPort& port,
         return false;
     }
 
-    // Request reports only on state change; some mice STALL SET_IDLE and still work.
     if (port.ControlNoData(SetupPacket::SetHidIdle(probe.endpoint.interface_number, 0))) {
         LOG_I(kTag, "SET_IDLE(interface=%u, 0) OK", unsigned(probe.endpoint.interface_number));
     } else {
@@ -271,13 +297,38 @@ bool ProbeAttachedDevice(Usb1HostPort& port,
     return true;
 }
 
-uint32_t PollMouse(Usb1HostPort& port) noexcept {
+void LogUiAction([[maybe_unused]] const UiAction& action,
+                 [[maybe_unused]] const MouseUi& ui) noexcept {
+    switch (action.kind) {
+        case ActionKind::kNone:
+            break;
+        case ActionKind::kButtonToggled:
+            LOG_I(kTag,
+                  "UI BTN %u -> %s (color=%s clicks=%lu)",
+                  action.button_index + 1,
+                  action.button_on ? "ON" : "OFF",
+                  action.color_name,
+                  static_cast<unsigned long>(action.clicks));
+            break;
+        case ActionKind::kButtonColorCycled:
+            LOG_I(kTag,
+                  "UI BTN %u color -> %s",
+                  action.button_index + 1,
+                  action.color_name);
+            break;
+        case ActionKind::kResetAll:
+            LOG_I(kTag, "UI RESET: cleared buttons, wheel, and draw pad");
+            break;
+        case ActionKind::kCentered:
+            LOG_I(kTag, "UI cursor centered at (%d,%d)", ui.cursor_x(), ui.cursor_y());
+            break;
+    }
+}
+
+uint32_t PollMouseWithUi(Usb1HostPort& port, MouseUi& ui) noexcept {
     uint8_t packet[HidMouse::Report::kMaxSize]{};
     HidMouse::Report report;
     uint8_t previous_buttons = 0;
-    int32_t pos_x = 0;
-    int32_t pos_y = 0;
-    int32_t wheel_total = 0;
     uint32_t packet_count = 0;
     bool bad_report = false;
 
@@ -294,15 +345,21 @@ uint32_t PollMouse(Usb1HostPort& port) noexcept {
         ++packet_count;
         if (report.Parse(packet, received)) {
             bad_report = false;
-            pos_x += report.dx();
-            pos_y += report.dy();
-            wheel_total += report.wheel();
             if (report.HasActivity(previous_buttons)) {
-                report.Log(previous_buttons,
-                           pos_x,
-                           pos_y,
-                           wheel_total,
-                           AM335X_HDMI_MOUSE_RAW != 0);
+                const auto action =
+                    ui.OnMouseInput(report.dx(), report.dy(), report.wheel(), report.buttons());
+                cp15_DSB_barrier();
+                LogUiAction(action, ui);
+
+                const bool button_or_wheel =
+                    (report.buttons() != previous_buttons) || (report.wheel() != 0);
+                if (button_or_wheel || (AM335X_HDMI_MOUSE_LOG_MOVES != 0)) {
+                    report.Log(previous_buttons,
+                               ui.cursor_x(),
+                               ui.cursor_y(),
+                               ui.wheel_total(),
+                               AM335X_HDMI_MOUSE_RAW != 0);
+                }
             }
             previous_buttons = report.buttons();
         } else if (!bad_report) {
@@ -319,9 +376,21 @@ int main() {
         return 1;
     }
 
-    LOG_I(kTag, "BBB USB1 Mouse Monitor (Step 2: HID Reports + Hot-Plug, Host PIO)");
-    LOG_I(kTag, "Connect, move, click, or unplug USB mouse on USB1 Type-A at any time");
+    LOG_I(kTag, "BBB HDMI + USB1 Mouse Interactive Demo (Step 3: GUI + Hot-Plug)");
 
+    Mode mode{};
+    if (!EXAMPLES::StartHdmiDisplay(kTag,
+                                    framebuffer,
+                                    kPixels,
+                                    PaintInitialFrame,
+                                    mode,
+                                    false,
+                                    EXAMPLES::HdmiAttachWait::kUntilConnected)) {
+        return 1;
+    }
+    LOG_I(kTag, "HDMI UI active at %ux%u", unsigned(mode.width), unsigned(mode.height));
+
+    MouseUi ui(framebuffer, mode.width, mode.height);
     Usb1HostPort port;
     unsigned session_number = 0;
     unsigned consecutive_bus_faults = 0;
@@ -331,6 +400,7 @@ int main() {
             LOG_E(kTag, "Failed to start USB1 host session");
             return 1;
         }
+        CheckLcdcHealth("after USB1 Start");
 
         ScopedHostSession session_guard(port);
         for (;;) {
@@ -345,14 +415,26 @@ int main() {
             if (ProbeAttachedDevice(port, session_number, probe)) {
                 consecutive_bus_faults = 0;
                 if (probe.has_boot_mouse) {
+                    ui.SetUsbOnline(true,
+                                    session_number,
+                                    probe.device.vendor_id(),
+                                    probe.device.product_id());
+                    cp15_DSB_barrier();
+                    CheckLcdcHealth("after USB1 enumerate");
+
                     LOG_I(kTag,
-                          "Session #%u mouse ready (VID:PID=%04X:%04X) - move, click, or unplug",
+                          "Session #%u GUI cursor ready (VID:PID=%04X:%04X)",
                           session_number,
                           unsigned(probe.device.vendor_id()),
                           unsigned(probe.device.product_id()));
-                    [[maybe_unused]] const uint32_t packets = PollMouse(port);
+                    [[maybe_unused]] const uint32_t packets = PollMouseWithUi(port, ui);
                     [[maybe_unused]] const uint32_t online_ms =
                         usb1_example::NowMs() - attached_at_ms;
+
+                    ui.SetUsbOnline(false, session_number);
+                    cp15_DSB_barrier();
+                    CheckLcdcHealth("after USB1 disconnect");
+
                     LOG_I(kTag,
                           "Session #%u ended after %lu ms (%lu reports)",
                           session_number,
