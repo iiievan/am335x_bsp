@@ -92,7 +92,7 @@
 
 > Поднять `USB0` в режиме периферийного устройства через свой DCD-адаптер и получить удобную консоль/логи по USB.
 
-* [ ] **Собственный C++ адаптер `DCD` (`src/hal/USB/tusb_dcd_am335x.cpp`):**
+* [x] **Собственный C++ адаптер `DCD` (`src/hal/USB/tusb_dcd_am335x.{hpp,cpp}`):**
   * Инициализация `USB0` в Peripheral-режиме (`usb_ctrl0`, `IDDIG=1`, детект VBUS от ПК, `IRQ 18`).
   * Реализация контракта TinyUSB Device (`dcd_init`, `dcd_int_enable/disable`, `dcd_int_handler`, `dcd_set_address`, `dcd_connect/disconnect`, `dcd_edpt0_status_complete`, `dcd_edpt_open/close_all`, `dcd_edpt_xfer`, `dcd_edpt_stall/clear_stall`).
   * Обработка системных событий шины (`Bus Reset`, `Suspend`, `Resume`, `SOF`) и корректная работа `EP0` (`SETUP` -> `DATA` -> `STATUS`, отложенная запись `FADDR` после завершения статуса `SET_ADDRESS`).

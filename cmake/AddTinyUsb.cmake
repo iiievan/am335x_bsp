@@ -34,7 +34,7 @@ function(am335x_use_tinyusb target)
     if(TUSB_DEVICE)
         list(APPEND tusb_sources
             "${tusb_src_dir}/device/usbd.c"
-            "${tusb_src_dir}/device/usbd_control.c"
+            "${PROJECT_SOURCE_DIR}/src/hal/USB/tusb_dcd_am335x.cpp"
         )
     endif()
 

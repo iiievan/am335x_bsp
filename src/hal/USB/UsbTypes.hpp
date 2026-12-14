@@ -228,6 +228,43 @@ struct HostRxCsr {
     static constexpr uint16_t kPreserveStatus = kPacketReady | kHardErrors | kDataError;
 };
 
+
+struct DevCsr0 {
+    static constexpr uint16_t kRxReady = BIT(0);
+    static constexpr uint16_t kTxReady = BIT(1);
+    static constexpr uint16_t kSentStall = BIT(2);
+    static constexpr uint16_t kDataEnd = BIT(3);
+    static constexpr uint16_t kSetupEnd = BIT(4);
+    static constexpr uint16_t kSendStall = BIT(5);
+    static constexpr uint16_t kServicedRxReady = BIT(6);
+    static constexpr uint16_t kServicedSetupEnd = BIT(7);
+    static constexpr uint16_t kFlushFifo = BIT(8);
+};
+
+struct DevTxCsr {
+    static constexpr uint16_t kTxReady = BIT(0);
+    static constexpr uint16_t kFifoNotEmpty = BIT(1);
+    static constexpr uint16_t kUnderrun = BIT(2);
+    static constexpr uint16_t kFlushFifo = BIT(3);
+    static constexpr uint16_t kSendStall = BIT(4);
+    static constexpr uint16_t kSentStall = BIT(5);
+    static constexpr uint16_t kClearToggle = BIT(6);
+    static constexpr uint16_t kModeTx = BIT(13);
+    static constexpr uint16_t kIso = BIT(14);
+};
+
+struct DevRxCsr {
+    static constexpr uint16_t kPacketReady = BIT(0);
+    static constexpr uint16_t kFifoFull = BIT(1);
+    static constexpr uint16_t kOverrun = BIT(2);
+    static constexpr uint16_t kDataError = BIT(3);
+    static constexpr uint16_t kFlushFifo = BIT(4);
+    static constexpr uint16_t kSendStall = BIT(5);
+    static constexpr uint16_t kSentStall = BIT(6);
+    static constexpr uint16_t kClearToggle = BIT(7);
+    static constexpr uint16_t kIso = BIT(14);
+};
+
 struct VbusThreshold {
     static constexpr uint8_t kAValid = 2;
     static constexpr uint8_t kValid = 3;

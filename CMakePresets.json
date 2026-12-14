@@ -103,6 +103,24 @@
       "displayName": "HDMI Mouse TinyUSB (Release)",
       "configurePreset": "release",
       "targets": ["am335x_hdmi_mouse_tinyusb"]
+    },
+    {
+      "name": "usb0-cdc-console-debug",
+      "displayName": "USB0 CDC Console (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_usb0_cdc_console"]
+    },
+    {
+      "name": "usb0-cdc-console-relwithdebinfo",
+      "displayName": "USB0 CDC Console (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_usb0_cdc_console"]
+    },
+    {
+      "name": "usb0-cdc-console-release",
+      "displayName": "USB0 CDC Console (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_usb0_cdc_console"]
     }
   ]
 }
