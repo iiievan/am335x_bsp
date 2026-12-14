@@ -50,15 +50,15 @@
 * [x] **Расширение карты регистров (`src/regs/USB.hpp` + `src/regs/USB_CPPI.hpp`):**
   * В `src/regs/USB.hpp` добавлены `AM335x_USB0_CORE` / `AM335x_USB0_DEV` / `AM335x_USB1_DEV`, `FADDR`, `TESTMODE`, `EPINFO`/`RAMINFO`, `RQPKTCOUNT`, `RXDPKTBUFDIS`/`TXDPKTBUFDIS`, Device-представления `CSR0`/`TXCSR`/`RXCSR`, полная карта `USB0/1_CTRL` и `USB2PHY` (`0x47401300` / `0x47401B00`).
   * В `src/regs/USB_CPPI.hpp` (тот же `namespace REGS::USB`) вынесены `USBSS_DMA`, `CPPI_DMA` (30 каналов), `CPPI_DMA_SCHEDULER` и `QUEUE_MGR` (8 регионов, 156 очередей), всё проверено `static_assert`.
-* [ ] **Модуль подсистемы и портов в `src/hal/USB/`:**
+* [x] **Модуль подсистемы и портов в `src/hal/USB/` (`UsbSubsystem`, `UsbHostPort`):**
   * Общая инициализация `USBSS` + `PER DPLL` (идемпотентная, чтобы `USB0` и `USB1` не мешали друг другу).
   * Настройка PHY и `CONTROL_MODULE` для обоих портов (`usb_ctrl0` и `usb_ctrl1` с ключом `0x3C000000`, пины `DRVVBUS`).
   * Перенос проверенного `VBUS`-recovery (3 рестарта + 600 мс) и сброса wrapper в переиспользуемый класс порта `USB1`.
-* [ ] **Универсальный класс `Endpoint` и управление FIFO (`EP0..15`):**
+* [x] **Универсальный класс `Endpoint` и управление FIFO (`FifoAllocator`, `EP0..15`):**
   * Единый класс `Endpoint` для `EP0` и `EP1..15` (с явными барьерами памяти `DMB`/`DSB` на `EP0` и точках синхронизации кэша, готовый к последующей привязке опционального `CppiChannel`).
   * Единый аллокатор 32 КиБ внутренней памяти FIFO (первые 64 байта закреплены за `EP0`, остальные точки с шагом 8 байт и контролем перекрытий/переполнений).
   * Универсальные операции чтения/записи FIFO с корректной шириной доступа (32/16/8 бит).
-* [ ] **Переход на прерывания `AINTC`:**
+* [x] **Переход на прерывания `AINTC` (`UsbIrq`, IRQ 18/19):**
   * Регистрация обработчиков `REGS::INTC::USB0` (IRQ 18) и `REGS::INTC::USB1` (IRQ 19) в `HAL::INTC`.
   * Чёткое разделение снятия флагов в `wrapper.IRQSTAT0/1` (W1C) и маршрутизации событий (`USB`, `TX EP`, `RX EP`).
 * **Что взять из StarterWare:**
@@ -163,7 +163,7 @@
 | Этап | Модуль | Порт / Слой | Ключевой результат | Статус |
 | :--- | :--- | :--- | :--- | :--- |
 | **0** | Bring-up `USB1` + `MPI7002` | `USB1` (PIO polling) | Живые координаты тача, VBUS-recovery, `USB.hpp` | **Готово** |
-| **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | Следующий |
+| **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | **На проверке** |
 | **2** | TinyUSB + свой **HCD** + Touch | `USB1` (Host + FreeRTOS) | Свой HCD-адаптер, `MPI7002` в очереди FreeRTOS | План |
 | **3** | TinyUSB + свой **DCD** + CDC | `USB0` (Device + FreeRTOS) | Свой DCD-адаптер, VCP логи и CLI по USB | План |
 | **4** | HID, MSC (microSD), Composite | `USB0` (TinyUSB Device) | Запись `MLO`/`APP.BIN` как на флешку + арбитраж SD | План |

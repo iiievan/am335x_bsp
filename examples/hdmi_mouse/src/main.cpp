@@ -7,10 +7,9 @@
 #include "HdmiDisplay.hpp"
 #include "MouseUi.hpp"
 #include "ScreenLog.hpp"
-#include "Time.hpp"
-#include "Usb1HostPort.hpp"
-#include "UsbSpec.hpp"
 #include "drivers/hid/HidMouse.hpp"
+#include "hal/USB/UsbHostPort.hpp"
+#include "hal/USB/UsbTypes.hpp"
 #include "log/log.h"
 #include "regs/REGS.hpp"
 #include "startup/cp15.h"
@@ -24,15 +23,19 @@ using hdmi_mouse::MouseUi;
 using hdmi_mouse::ScreenLogLine;
 using hdmi_mouse::ScreenLogSink;
 using hdmi_mouse::UiAction;
-using usb1_example::ConfigurationHeader;
-using usb1_example::DescriptorType;
-using usb1_example::DeviceDescriptor;
+using HAL::USB::AttachWait;
+using HAL::USB::ConfigurationHeader;
+using HAL::USB::DescriptorType;
+using HAL::USB::DeviceDescriptor;
+using HAL::USB::DisconnectReason;
+using HAL::USB::InterruptInResult;
+using HAL::USB::PortId;
+using HAL::USB::ReadLe16;
+using HAL::USB::ScopedHostSession;
+using HAL::USB::SetupPacket;
+using HAL::USB::SpeedName;
+using HAL::USB::UsbHostPort;
 using usb1_example::DeviceEnumerator;
-using usb1_example::ReadLe16;
-using usb1_example::ScopedHostSession;
-using usb1_example::SetupPacket;
-using usb1_example::SpeedName;
-using usb1_example::Usb1HostPort;
 
 constexpr char kTag[] = "hdmi_mouse";
 constexpr size_t kPixels = size_t(HAL::VIDEO::max_width) * HAL::VIDEO::max_height;
@@ -93,14 +96,14 @@ struct ScreenLogPresenter {
     uint32_t last_flush_ms = 0;
     uint32_t last_ui_activity_ms = 0;
 
-    void MarkUiActivity() noexcept { last_ui_activity_ms = usb1_example::NowMs(); }
+    void MarkUiActivity() noexcept { last_ui_activity_ms = HAL::USB::NowMs(); }
 
     void Flush(bool force) noexcept {
         if (sink == nullptr || ui == nullptr) return;
         const uint32_t pending_seq = sink->sequence();
         if (pending_seq == drawn_sequence) return;
 
-        const uint32_t now = usb1_example::NowMs();
+        const uint32_t now = HAL::USB::NowMs();
         if (!force) {
             const bool ui_idle = (now - last_ui_activity_ms) >= kLogFlushIdleDelayMs;
             const bool overdue = (now - last_flush_ms) >= kLogFlushMaxLatencyMs;
@@ -265,7 +268,7 @@ bool DumpHidReportDescriptor(DeviceEnumerator& enumerator,
     return true;
 }
 
-bool ProbeAttachedDevice(Usb1HostPort& port,
+bool ProbeAttachedDevice(UsbHostPort& port,
                          [[maybe_unused]] unsigned session,
                          MouseProbe& probe) noexcept {
     probe = {};
@@ -397,7 +400,7 @@ void LogUiAction([[maybe_unused]] const UiAction& action,
     }
 }
 
-uint32_t PollMouseWithUi(Usb1HostPort& port, MouseUi& ui) noexcept {
+uint32_t PollMouseWithUi(UsbHostPort& port, MouseUi& ui) noexcept {
     uint8_t packet[HidMouse::Report::kMaxSize]{};
     HidMouse::Report report;
     uint8_t previous_buttons = 0;
@@ -407,10 +410,10 @@ uint32_t PollMouseWithUi(Usb1HostPort& port, MouseUi& ui) noexcept {
     for (;;) {
         size_t received = 0;
         const auto result = port.PollInterruptIn(packet, sizeof(packet), received);
-        if (result == Usb1HostPort::InterruptInResult::kFailed) {
+        if (result == InterruptInResult::kFailed) {
             return packet_count;
         }
-        if (result == Usb1HostPort::InterruptInResult::kPending) {
+        if (result == InterruptInResult::kPending) {
             // Render buffered log lines only during idle gaps between USB mouse reports.
             g_screen_log.Flush(false);
             continue;
@@ -471,7 +474,9 @@ int main() {
     g_screen_log.ui = &ui;
     g_screen_log.Flush(true);
 
-    Usb1HostPort port;
+    UsbHostPort port(PortId::kUsb1,
+                     AM335X_USB1_HS_NEGOTIATION != 0,
+                     AM335X_USB1_USE_IRQ != 0);
     unsigned session_number = 0;
     unsigned consecutive_bus_faults = 0;
 
@@ -486,14 +491,14 @@ int main() {
 
         ScopedHostSession session_guard(port);
         for (;;) {
-            if (!port.Connect(Usb1HostPort::AttachWait::kUntilAttached, OnUsbWaitIdle)) {
+            if (!port.Connect(AttachWait::kUntilAttached, OnUsbWaitIdle)) {
                 LOG_E(kTag, "USB1 Connect failed");
                 g_screen_log.Flush(true);
                 break;
             }
 
             ++session_number;
-            const uint32_t attached_at_ms = usb1_example::NowMs();
+            const uint32_t attached_at_ms = HAL::USB::NowMs();
             MouseProbe probe{};
             if (ProbeAttachedDevice(port, session_number, probe)) {
                 consecutive_bus_faults = 0;
@@ -506,25 +511,27 @@ int main() {
                     CheckLcdcHealth("after USB1 enumerate");
 
                     LOG_I(kTag,
-                          "Session #%u GUI cursor ready (VID:PID=%04X:%04X)",
+                          "Session #%u GUI cursor ready (VID:PID=%04X:%04X IRQs=%lu)",
                           session_number,
                           unsigned(probe.device.vendor_id()),
-                          unsigned(probe.device.product_id()));
+                          unsigned(probe.device.product_id()),
+                          static_cast<unsigned long>(port.irq_count()));
                     g_screen_log.Flush(true);
 
                     [[maybe_unused]] const uint32_t packets = PollMouseWithUi(port, ui);
                     [[maybe_unused]] const uint32_t online_ms =
-                        usb1_example::NowMs() - attached_at_ms;
+                        HAL::USB::NowMs() - attached_at_ms;
 
                     ui.SetUsbOnline(false, session_number);
                     cp15_DSB_barrier();
                     CheckLcdcHealth("after USB1 disconnect");
 
                     LOG_I(kTag,
-                          "Session #%u ended after %lu ms (%lu reports)",
+                          "Session #%u ended after %lu ms (%lu reports, IRQs=%lu)",
                           session_number,
                           static_cast<unsigned long>(online_ms),
-                          static_cast<unsigned long>(packets));
+                          static_cast<unsigned long>(packets),
+                          static_cast<unsigned long>(port.irq_count()));
                     g_screen_log.Flush(true);
                     if (!port.CanRetrySession()) {
                         LOG_W(kTag, "Bus/VBUS fault detected; restarting USB1 host session");
@@ -540,14 +547,14 @@ int main() {
                     g_screen_log.Flush(true);
                     const auto reason = port.WaitForDisconnect();
                     [[maybe_unused]] const uint32_t online_ms =
-                        usb1_example::NowMs() - attached_at_ms;
+                        HAL::USB::NowMs() - attached_at_ms;
                     LOG_I(kTag,
                           "Session #%u ended after %lu ms (%s)",
                           session_number,
                           static_cast<unsigned long>(online_ms),
-                          Usb1HostPort::DisconnectReasonName(reason));
+                          UsbHostPort::DisconnectReasonName(reason));
                     g_screen_log.Flush(true);
-                    if (reason != Usb1HostPort::DisconnectReason::kDisconnected ||
+                    if (reason != DisconnectReason::kDisconnected ||
                         !port.CanRetrySession()) {
                         LOG_W(kTag, "Bus/VBUS fault detected; restarting USB1 host session");
                         g_screen_log.Flush(true);
@@ -557,7 +564,7 @@ int main() {
 
                 // Keep VBUS active for fast, clean hot-replug detection.
                 port.ResetDeviceState();
-                usb1_example::DelayMs(kDisconnectSettleMs);
+                HAL::USB::DelayMs(kDisconnectSettleMs);
                 LOG_I(kTag, "USB1 ready for next hot-plug (VBUS remains ON)");
                 g_screen_log.Flush(true);
                 continue;
@@ -576,7 +583,7 @@ int main() {
                   session_number);
             g_screen_log.Flush(true);
             port.ResetDeviceState();
-            usb1_example::DelayMs(kDisconnectSettleMs);
+            HAL::USB::DelayMs(kDisconnectSettleMs);
         }
 
         // Session loop exited due to VBUS/babble fault: ScopedHostSession stops VBUS here.
@@ -586,6 +593,6 @@ int main() {
             g_screen_log.Flush(true);
             return 1;
         }
-        usb1_example::DelayMs(kFaultRestartDelayMs);
+        HAL::USB::DelayMs(kFaultRestartDelayMs);
     }
 }

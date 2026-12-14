@@ -53,8 +53,12 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/hal/video/Lcdc.cpp
                  src/hal/video/Tda19988.cpp
                  src/drivers/hid/HidMouse.cpp
-                 src/drivers/hid/HidMouse.cpp
-            src/drivers/touch_sensors/Mpi7002.cpp
+                 src/drivers/touch_sensors/Mpi7002.cpp
+                 src/hal/USB/UsbSubsystem.cpp
+                 src/hal/USB/FifoAllocator.cpp
+                 src/hal/USB/Endpoint.cpp
+                 src/hal/USB/UsbIrq.cpp
+                 src/hal/USB/UsbHostPort.cpp
                  src/hal/EDMA/periph/UartBackend.hpp
                  src/hal/EDMA/EDMA.cpp
                  src/hal/MMCSD/MMCSD.hpp
@@ -84,6 +88,12 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm
             src/hal/video/Lcdc.cpp
             src/hal/video/Tda19988.cpp
             src/drivers/touch_sensors/Mpi7002.cpp
+            src/drivers/hid/HidMouse.cpp
+            src/hal/USB/UsbSubsystem.cpp
+            src/hal/USB/FifoAllocator.cpp
+            src/hal/USB/Endpoint.cpp
+            src/hal/USB/UsbIrq.cpp
+            src/hal/USB/UsbHostPort.cpp
             APPEND PROPERTY COMPILE_OPTIONS -mno-unaligned-access)
 endif()
 

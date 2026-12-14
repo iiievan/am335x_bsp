@@ -3,26 +3,27 @@
 
 #include <cstdint>
 
-#include "Usb1HostPort.hpp"
-#include "UsbSpec.hpp"
 #include "drivers/touch_sensors/Mpi7002.hpp"
+#include "hal/USB/UsbHostPort.hpp"
+#include "hal/USB/UsbTypes.hpp"
 
 namespace usb1_example {
 
 class DeviceEnumerator {
    public:
-    explicit DeviceEnumerator(Usb1HostPort& port) noexcept : port_(port) {}
+    explicit DeviceEnumerator(HAL::USB::UsbHostPort& port) noexcept : port_(port) {}
 
-    [[nodiscard]] bool ReadDescriptor(DescriptorType type,
+    [[nodiscard]] bool ReadDescriptor(HAL::USB::DescriptorType type,
                                       uint8_t index,
                                       uint8_t* data,
                                       uint16_t length,
                                       uint8_t max_packet) noexcept;
-    [[nodiscard]] bool ReadDescriptor(const SetupPacket& setup,
+    [[nodiscard]] bool ReadDescriptor(const HAL::USB::SetupPacket& setup,
                                       uint8_t* data,
                                       uint8_t max_packet) noexcept;
 
-    [[nodiscard]] bool EnumerateDevice(uint8_t assigned_address, DeviceDescriptor* out) noexcept;
+    [[nodiscard]] bool EnumerateDevice(uint8_t assigned_address,
+                                       HAL::USB::DeviceDescriptor* out) noexcept;
     [[nodiscard]] bool ProbeMpi7002Touch(
         uint8_t max_packet,
         DRIVERS::TOUCH_SENSORS::Mpi7002::HidInterruptIn& endpoint) noexcept;
@@ -32,7 +33,7 @@ class DeviceEnumerator {
                                                uint16_t length,
                                                uint8_t max_packet) noexcept;
 
-    Usb1HostPort& port_;
+    HAL::USB::UsbHostPort& port_;
 };
 
 }  // namespace usb1_example

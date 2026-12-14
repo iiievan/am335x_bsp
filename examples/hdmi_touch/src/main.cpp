@@ -1,6 +1,6 @@
 #include "BoardInit.hpp"
 #include "HdmiDisplay.hpp"
-#include "Time.hpp"
+#include "hal/USB/UsbHostPort.hpp"
 #include "TouchCursor.hpp"
 #include "TouchEvents.hpp"
 #include "UsbTouch.hpp"
@@ -15,8 +15,11 @@ using hdmi_touch::TouchCursor;
 using hdmi_touch::TouchEvent;
 using hdmi_touch::TouchEvents;
 using hdmi_touch::TouchKind;
-using usb1_example::ScopedHostSession;
-using usb1_example::Usb1HostPort;
+using HAL::USB::AttachWait;
+using HAL::USB::InterruptInResult;
+using HAL::USB::PortId;
+using HAL::USB::ScopedHostSession;
+using HAL::USB::UsbHostPort;
 
 constexpr char kTag[] = "hdmi_touch";
 constexpr size_t kPixels = size_t(HAL::VIDEO::max_width) * HAL::VIDEO::max_height;
@@ -28,7 +31,7 @@ void PaintBackground(const Mode& mode, uint16_t* pixels) noexcept {
     TouchCursor::DrawTargets(pixels, mode.width, mode.height);
 }
 
-void PollTouch(Usb1HostPort& port, const Mode& mode) noexcept {
+void PollTouch(UsbHostPort& port, const Mode& mode) noexcept {
     TouchCursor cursor(framebuffer,
                        mode.width,
                        mode.height,
@@ -40,12 +43,12 @@ void PollTouch(Usb1HostPort& port, const Mode& mode) noexcept {
     for (;;) {
         size_t received = 0;
         const auto result = port.PollInterruptIn(packet, sizeof(packet), received);
-        if (result == Usb1HostPort::InterruptInResult::kFailed) {
+        if (result == InterruptInResult::kFailed) {
             cursor.Hide();
             cp15_DSB_barrier();
             return;
         }
-        if (result != Usb1HostPort::InterruptInResult::kPacket || !report.Parse(packet, received)) {
+        if (result != InterruptInResult::kPacket || !report.Parse(packet, received)) {
             continue;
         }
 
@@ -94,13 +97,15 @@ int main() {
         LOG_I(kTag, "Target %u pixel=%d,%d", i + 1, target.x, target.y);
     }
 
-    Usb1HostPort port;
+    UsbHostPort port(PortId::kUsb1,
+                     AM335X_USB1_HS_NEGOTIATION != 0,
+                     AM335X_USB1_USE_IRQ != 0);
     for (;;) {
         if (!port.Start()) return 1;
         {
             ScopedHostSession session(port);
             const bool ready =
-                EXAMPLES::ConnectMpi7002(port, Usb1HostPort::AttachWait::kUntilAttached);
+                EXAMPLES::ConnectMpi7002(port, AttachWait::kUntilAttached);
             if (ready) {
                 LOG_I(kTag,
                       "Cursor ready, active image %ux%u mm",
@@ -116,6 +121,6 @@ int main() {
                   "%s; restarting USB1 session",
                   ready ? "USB touch lost" : "USB touch setup failed");
         }
-        usb1_example::DelayMs(200);
+        HAL::USB::DelayMs(200);
     }
 }

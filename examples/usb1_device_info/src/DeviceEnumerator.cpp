@@ -10,6 +10,10 @@ namespace usb1_example {
 namespace {
 
 using DRIVERS::TOUCH_SENSORS::Mpi7002;
+using HAL::USB::ConfigurationHeader;
+using HAL::USB::DescriptorType;
+using HAL::USB::DeviceDescriptor;
+using HAL::USB::SetupPacket;
 
 constexpr char kTag[] = "usb1";
 constexpr uint8_t kDefaultConfigurationIndex = 0;

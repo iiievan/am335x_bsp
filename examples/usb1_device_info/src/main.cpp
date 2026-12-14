@@ -1,16 +1,20 @@
 #include "BoardInit.hpp"
 #include "UsbTouch.hpp"
 #include "drivers/touch_sensors/Mpi7002.hpp"
+#include "hal/USB/UsbHostPort.hpp"
 #include "log/log.h"
 
 namespace {
 
 using DRIVERS::TOUCH_SENSORS::Mpi7002;
-using usb1_example::ScopedHostSession;
-using usb1_example::Usb1HostPort;
+using HAL::USB::InterruptInResult;
+using HAL::USB::PortId;
+using HAL::USB::ScopedHostSession;
+using HAL::USB::UsbHostPort;
 
 constexpr char kTag[] = "usb1";
-void PollTouch(Usb1HostPort& port) noexcept {
+
+void PollTouch(UsbHostPort& port) noexcept {
     uint8_t packet[64];  // One full-speed Interrupt IN packet.
     Mpi7002::TouchReport report;
     Mpi7002::TouchReport last_logged;
@@ -19,8 +23,8 @@ void PollTouch(Usb1HostPort& port) noexcept {
     for (;;) {
         size_t received = 0;
         const auto result = port.PollInterruptIn(packet, sizeof(packet), received);
-        if (result == Usb1HostPort::InterruptInResult::kFailed) return;
-        if (result == Usb1HostPort::InterruptInResult::kPending) continue;
+        if (result == InterruptInResult::kFailed) return;
+        if (result == InterruptInResult::kPending) continue;
 
         if (report.Parse(packet, received)) {
             bad_report = false;
@@ -48,9 +52,11 @@ int main() {
         return 1;
     }
 
-    LOG_I(kTag, "BBB USB1 Device Info (Host PIO)");
+    LOG_I(kTag, "BBB USB1 Device Info (HAL::USB Host)");
 
-    Usb1HostPort host_port;
+    UsbHostPort host_port(PortId::kUsb1,
+                          AM335X_USB1_HS_NEGOTIATION != 0,
+                          AM335X_USB1_USE_IRQ != 0);
     if (!host_port.Start()) {
         return 1;
     }

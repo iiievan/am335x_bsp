@@ -6,15 +6,16 @@
 
 namespace {
 using DRIVERS::TOUCH_SENSORS::Mpi7002;
-using usb1_example::DeviceDescriptor;
+using HAL::USB::AttachWait;
+using HAL::USB::DeviceDescriptor;
+using HAL::USB::UsbHostPort;
 using usb1_example::DeviceEnumerator;
-using usb1_example::Usb1HostPort;
 
 constexpr char kTag[] = "usb1";
 constexpr uint8_t kAssignedDeviceAddress = 1;
 }  // namespace
 
-bool EXAMPLES::ConnectMpi7002(Usb1HostPort& port, Usb1HostPort::AttachWait wait) noexcept {
+bool EXAMPLES::ConnectMpi7002(UsbHostPort& port, AttachWait wait) noexcept {
     if (!port.Connect(wait)) {
         return false;
     }

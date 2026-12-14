@@ -12,15 +12,16 @@ function(am335x_use_hdmi_display target)
 endfunction()
 
 option(AM335X_USB1_HS_NEGOTIATION "Allow USB1 host high-speed negotiation during reset" OFF)
+option(AM335X_USB1_USE_IRQ "Drive USB1 host events through AINTC IRQ 19" ON)
 
 function(am335x_use_usb1_host target)
     set(host_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/usb1_device_info/src")
     target_sources(${target} PRIVATE
-        "${host_dir}/Usb1HostPort.cpp"
         "${host_dir}/DeviceEnumerator.cpp")
     target_include_directories(${target} PRIVATE "${host_dir}")
     target_compile_definitions(${target} PRIVATE
-        AM335X_USB1_HS_NEGOTIATION=$<BOOL:${AM335X_USB1_HS_NEGOTIATION}>)
+        AM335X_USB1_HS_NEGOTIATION=$<BOOL:${AM335X_USB1_HS_NEGOTIATION}>
+        AM335X_USB1_USE_IRQ=$<BOOL:${AM335X_USB1_USE_IRQ}>)
 endfunction()
 
 function(am335x_use_usb1_touch target)
