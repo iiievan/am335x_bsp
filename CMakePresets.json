@@ -45,6 +45,12 @@
   ],
   "buildPresets": [
     {
+      "name": "hdmi-mouse-debug",
+      "displayName": "HDMI Mouse (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_hdmi_mouse"]
+    },
+    {
       "name": "hdmi-touch-debug",
       "displayName": "HDMI Touch (Debug)",
       "configurePreset": "debug",

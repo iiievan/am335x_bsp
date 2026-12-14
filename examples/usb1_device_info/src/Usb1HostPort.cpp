@@ -260,6 +260,18 @@ bool Usb1HostPort::Start() noexcept {
     return ResetAndStartSession();
 }
 
+const char* Usb1HostPort::DisconnectReasonName(DisconnectReason reason) noexcept {
+    switch (reason) {
+        case DisconnectReason::kDisconnected:
+            return "disconnected";
+        case DisconnectReason::kVbusFault:
+            return "VBUS fault";
+        case DisconnectReason::kBabble:
+            return "bus babble";
+    }
+    return "?";
+}
+
 void Usb1HostPort::Stop() noexcept {
     if (interrupt_in_max_packet_ != 0) {
         core_.EP[kInterruptInEpIndex].RXCSR.reg = 0;
@@ -269,6 +281,70 @@ void Usb1HostPort::Stop() noexcept {
     wrapper_.IRQENABLECLR0.reg = WrapperIrq0::kEp0;
     wrapper_.IRQENABLECLR1.reg = WrapperIrq1::kPortEvents;
     speed_ = Speed::kUnknown;
+}
+
+void Usb1HostPort::ResetDeviceState() noexcept {
+    if (interrupt_in_max_packet_ != 0) {
+        auto& ep = core_.EP[kInterruptInEpIndex];
+        if (ep.RXCSR.reg & HostRxCsr::kPacketReady) {
+            ep.RXCSR.reg = HostRxCsr::kFlushFifo;
+        }
+        ep.RXCSR.reg = 0;
+        interrupt_in_max_packet_ = 0;
+    }
+
+    const uint16_t csr0 = core_.EP0.CSR0.reg;
+    if (csr0 & (HostCsr0::kRxReady | HostCsr0::kTxReady)) {
+        MUSB_CSR0_HOST_reg_t flush{};
+        flush.b.FLUSHFIFO = 1;
+        core_.EP0.CSR0.reg = flush.reg;
+    }
+    core_.EP0.CSR0.reg = 0;
+    core_.EP0.TYPE0.reg = 0;
+    core_.EP0.NAKLIMIT0.reg = 0;
+    core_.TARGET0.TXFUNCADDR.reg = 0;
+    core_.TARGET0.TXHUBADDR.reg = 0;
+    core_.TARGET0.TXHUBPORT.reg = 0;
+
+    wrapper_.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    wrapper_.IRQSTAT1.reg = WrapperIrq1::kDisconnect;
+    speed_ = Speed::kUnknown;
+}
+
+Usb1HostPort::DisconnectReason Usb1HostPort::WaitForDisconnect() noexcept {
+    for (;;) {
+        const uint32_t events = wrapper_.IRQSTATRAW1.reg;
+        if (events & WrapperIrq1::kVbusError) {
+            LogPortFailure("USB1 VBUS error while device attached");
+            return DisconnectReason::kVbusFault;
+        }
+        if (events & WrapperIrq1::kBabble) {
+            LogPortFailure("USB1 bus babble while device attached");
+            return DisconnectReason::kBabble;
+        }
+
+        MUSB_DEVCTL_reg_t devctl{};
+        devctl.reg = core_.DEVCTL.reg;
+        if (!IsVbusValid(devctl)) {
+            LogPortFailure("USB1 VBUS lost while device attached");
+            return DisconnectReason::kVbusFault;
+        }
+
+        const bool line_detached =
+            !devctl.b.HOSTMODE || (!devctl.b.FSDEV && !devctl.b.LSDEV && !core_.POWER.b.HSMODE);
+        if ((events & WrapperIrq1::kDisconnect) || line_detached) {
+            LOG_I(kTag,
+                  "USB1 device disconnected (IRQ1=%08lX DEVCTL=%02X POWER=%02X DRVVBUS=%u)",
+                  static_cast<unsigned long>(events),
+                  unsigned(devctl.reg),
+                  unsigned(core_.POWER.reg),
+                  unsigned(wrapper_.STAT.b.DRVVBUS));
+            if (events & WrapperIrq1::kDisconnect) {
+                wrapper_.IRQSTAT1.reg = WrapperIrq1::kDisconnect;
+            }
+            return DisconnectReason::kDisconnected;
+        }
+    }
 }
 
 bool Usb1HostPort::EnableClocksAndPhy() noexcept {
@@ -455,7 +531,7 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForAttach(ConnectOutcome restart_
             return ConnectOutcome::kFailed;
         }
         LOG_W(kTag,
-              "Waiting for USB touch (DEVCTL=%02X DRVVBUS=%u attach_edges=%02lX)",
+              "Waiting for USB device (DEVCTL=%02X DRVVBUS=%u attach_edges=%02lX)",
               unsigned(core_.DEVCTL.reg),
               unsigned(wrapper_.STAT.b.DRVVBUS),
               static_cast<unsigned long>(edges_seen));
@@ -494,7 +570,7 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::WaitForConnection(ConnectOutcome rest
         kTag,
         "VBUS valid, DRVVBUS=%u; %s",
         unsigned(wrapper_.STAT.b.DRVVBUS),
-        wait == AttachWait::kUntilAttached ? "waiting for USB touch" : "waiting for attach (15 s)");
+        wait == AttachWait::kUntilAttached ? "waiting for USB device" : "waiting for attach (15 s)");
 
     const ConnectOutcome attach = WaitForAttach(restart_cause, vbus_valid_at_ms, wait);
     if (attach != ConnectOutcome::kReady) {
@@ -569,6 +645,10 @@ Usb1HostPort::ConnectOutcome Usb1HostPort::ResetBus(StartupTrace& trace) noexcep
     MUSB_TYPE0_reg_t type{};
     type.b.SPEED = static_cast<uint8_t>(speed_);
     core_.EP0.TYPE0.reg = type.reg;
+    core_.TARGET0.TXFUNCADDR.reg = 0;
+    core_.TARGET0.TXHUBADDR.reg = 0;
+    core_.TARGET0.TXHUBPORT.reg = 0;
+    core_.EP0.NAKLIMIT0.reg = 0;
 
     LOG_I(kTag,
           "Device attached, reset complete, %s (DEVCTL=%02X POWER=%02X)",
@@ -744,10 +824,12 @@ bool Usb1HostPort::ConfigureInterruptIn(uint8_t device_address,
                                         uint16_t max_packet,
                                         uint8_t interval) noexcept {
     const uint8_t target_ep = endpoint_address & 0x0Fu;
-    if (speed_ != Speed::kFull || device_address == 0 || device_address > 127 ||
+    const uint16_t speed_max_packet =
+        (speed_ == Speed::kFull) ? 64u : (speed_ == Speed::kLow ? 8u : 0u);
+    if (speed_max_packet == 0 || device_address == 0 || device_address > 127 ||
         (endpoint_address & 0xF0u) != 0x80 || target_ep == 0 || max_packet == 0 ||
-        max_packet > 64 || interval == 0 || interrupt_in_max_packet_ != 0) {
-        return LogPortFailure("Unsupported full-speed Interrupt IN setup");
+        max_packet > speed_max_packet || interval == 0 || interrupt_in_max_packet_ != 0) {
+        return LogPortFailure("Unsupported Interrupt IN setup");
     }
 
     auto& ep = core_.EP[kInterruptInEpIndex];

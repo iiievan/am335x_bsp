@@ -20,7 +20,19 @@ class Usb1HostPort {
     // Check before Stop(). Power faults are handled by Connect's bounded recovery.
     [[nodiscard]] bool CanRetrySession() const noexcept;
     enum class AttachWait { kFifteenSeconds, kUntilAttached };
+    enum class DisconnectReason {
+        kDisconnected,
+        kVbusFault,
+        kBabble,
+    };
+
+    [[nodiscard]] static const char* DisconnectReasonName(DisconnectReason reason) noexcept;
+
     [[nodiscard]] bool Connect(AttachWait wait = AttachWait::kFifteenSeconds) noexcept;
+    // Blocks until the attached device disconnects or a bus fault occurs.
+    [[nodiscard]] DisconnectReason WaitForDisconnect() noexcept;
+    // Clears endpoint and address state after disconnect while keeping VBUS active.
+    void ResetDeviceState() noexcept;
 
     [[nodiscard]] Speed speed() const noexcept { return speed_; }
     [[nodiscard]] bool IsValidEp0MaxPacket(uint8_t size) const noexcept {

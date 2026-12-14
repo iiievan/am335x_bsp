@@ -13,16 +13,21 @@ endfunction()
 
 option(AM335X_USB1_HS_NEGOTIATION "Allow USB1 host high-speed negotiation during reset" OFF)
 
-function(am335x_use_usb1_touch target)
-    set(touch_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/common/usb1_touch")
+function(am335x_use_usb1_host target)
     set(host_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/usb1_device_info/src")
     target_sources(${target} PRIVATE
-        "${touch_dir}/UsbTouch.cpp"
         "${host_dir}/Usb1HostPort.cpp"
         "${host_dir}/DeviceEnumerator.cpp")
-    target_include_directories(${target} PRIVATE "${touch_dir}" "${host_dir}")
+    target_include_directories(${target} PRIVATE "${host_dir}")
     target_compile_definitions(${target} PRIVATE
         AM335X_USB1_HS_NEGOTIATION=$<BOOL:${AM335X_USB1_HS_NEGOTIATION}>)
+endfunction()
+
+function(am335x_use_usb1_touch target)
+    set(touch_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/common/usb1_touch")
+    am335x_use_usb1_host(${target})
+    target_sources(${target} PRIVATE "${touch_dir}/UsbTouch.cpp")
+    target_include_directories(${target} PRIVATE "${touch_dir}")
 endfunction()
 
 if(TARGET am335x::log_rtt)
@@ -65,6 +70,7 @@ add_subdirectory(bootloader)
 add_subdirectory(freertos)
 
 add_subdirectory(hdmi_bars)
+add_subdirectory(hdmi_mouse)
 add_subdirectory(hdmi_touch)
 add_subdirectory(usb1_device_info)
 
