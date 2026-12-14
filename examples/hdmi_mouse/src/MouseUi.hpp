@@ -15,6 +15,11 @@ struct Rect {
     [[nodiscard]] bool Contains(int px, int py) const noexcept {
         return px >= x && px < (x + w) && py >= y && py < (y + h);
     }
+
+    [[nodiscard]] bool Intersects(const Rect& other) const noexcept {
+        return x < (other.x + other.w) && (x + w) > other.x && y < (other.y + other.h) &&
+               (y + h) > other.y;
+    }
 };
 
 enum class ActionKind : uint8_t {
@@ -80,6 +85,14 @@ class MouseUi {
     void DrawRectBorder(const Rect& r, int thickness, uint16_t color) noexcept;
     void DrawChar(int x, int y, char c, int scale, uint16_t fg, uint16_t bg) noexcept;
     void DrawText(int x, int y, const char* text, int scale, uint16_t fg, uint16_t bg) noexcept;
+    void DrawTextDiff(int x,
+                      int y,
+                      const char* text,
+                      char* cached,
+                      size_t cached_capacity,
+                      int scale,
+                      uint16_t fg,
+                      uint16_t bg) noexcept;
     void DrawTextCentered(const Rect& r,
                           const char* text,
                           int scale,
@@ -88,18 +101,26 @@ class MouseUi {
 
     void DrawTopBar() noexcept;
     void DrawStatusPill() noexcept;
-    void DrawHudIndicators() noexcept;
-    void DrawCoordReadout() noexcept;
+    void DrawHudBadge(int index) noexcept;
+    void DrawHudIndicators(bool force_all) noexcept;
+    void DrawCoordReadout(bool force_frame) noexcept;
     void DrawButton(unsigned index, bool hovered, bool pressed) noexcept;
     void DrawButtonBorder(unsigned index, bool hovered, bool pressed) noexcept;
     void DrawCanvasFrame(bool clear_interior) noexcept;
-    void DrawWheelBar() noexcept;
+    void UpdateCanvasBrushDigit() noexcept;
+    void DrawWheelPanelFrame() noexcept;
+    void UpdateWheelReadout(bool force_all) noexcept;
+    void UpdateWheelTrack(bool force_all) noexcept;
+    [[nodiscard]] uint16_t WheelTrackColumnColor(int px, int py, int thumb_x) const noexcept;
 
     void PaintBrushDot(int cx, int cy, int radius, uint16_t color) noexcept;
     void PaintBrushStroke(int x0, int y0, int x1, int y1, int radius, uint16_t color) noexcept;
 
+    [[nodiscard]] bool CursorIntersects(const Rect& r) const noexcept;
+    void HideCursorIfIntersects(const Rect& r) noexcept;
     void HideCursor() noexcept;
     void ShowCursor() noexcept;
+    void UpdateCursor(int new_x, int new_y, uint16_t new_fill) noexcept;
 
     [[nodiscard]] int HitTestButton(int px, int py) const noexcept;
     [[nodiscard]] uint16_t CursorFillColor() const noexcept;
@@ -115,7 +136,9 @@ class MouseUi {
     Rect canvas_{};
     Rect canvas_inner_{};
     Rect wheel_panel_{};
+    Rect wheel_label_box_{};
     Rect wheel_track_{};
+    Rect wheel_track_inner_{};
     ButtonState buttons_[kButtonCount]{};
 
     bool usb_online_ = false;
@@ -126,11 +149,19 @@ class MouseUi {
     int cursor_x_ = 0;
     int cursor_y_ = 0;
     uint8_t mouse_buttons_ = 0;
+    uint8_t drawn_hud_mask_ = 0xFFu;
     int hovered_button_ = -1;
     int32_t wheel_total_ = 0;
     int brush_radius_ = 2;
 
+    char last_coord_text_[24]{};
+    char last_wheel_text_[28]{};
+    int last_wheel_thumb_x_ = -1;
+    int canvas_brush_digit_x_ = 0;
+    int canvas_brush_digit_y_ = 0;
+
     bool cursor_visible_ = false;
+    uint16_t cursor_fill_ = 0;
     int saved_x_ = 0;
     int saved_y_ = 0;
     int saved_w_ = 0;

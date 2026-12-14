@@ -51,8 +51,10 @@ constexpr AccentPalette kAccents[] = {
 constexpr unsigned kAccentCount = sizeof(kAccents) / sizeof(kAccents[0]);
 
 constexpr int kWheelVisualLimit = 20;
+constexpr int kWheelThumbHalf = 4;
 constexpr int kMinBrushRadius = 1;
 constexpr int kMaxBrushRadius = 5;
+constexpr char kCanvasHeaderPrefix[] = "DRAW PAD  L:CYAN  R:YELLOW  M:CENTER  WHEEL:BRUSH=";
 
 // 12x16 arrow cursor mask: 0 = transparent, 1 = black outline, 2 = dynamic fill.
 constexpr uint8_t kCursorSprite[MouseUi::kCursorH][MouseUi::kCursorW] = {
@@ -173,7 +175,9 @@ void MouseUi::ComputeLayout() noexcept {
     const int coord_w = 190;
     const int right_block_w = coord_w + 12 + 3 * badge_w + 2 * badge_gap;
 
-    status_pill_ = {margin, pill_y, std::max(180, width_ - 2 * margin - right_block_w - 14),
+    status_pill_ = {margin,
+                    pill_y,
+                    std::max(180, width_ - 2 * margin - right_block_w - 14),
                     pill_h};
 
     int rx = width_ - margin - coord_w;
@@ -201,15 +205,24 @@ void MouseUi::ComputeLayout() noexcept {
     wheel_panel_ = {margin, height_ - margin - wheel_h, width_ - 2 * margin, wheel_h};
 
     const int label_w = 240;
+    wheel_label_box_ = {wheel_panel_.x + 10, wheel_panel_.y + 4, 210, wheel_panel_.h - 8};
     const int track_x = wheel_panel_.x + label_w;
     const int track_w = std::max(120, wheel_panel_.w - label_w - 16);
     const int track_h = 20;
     wheel_track_ = {track_x, wheel_panel_.y + (wheel_panel_.h - track_h) / 2, track_w, track_h};
+    wheel_track_inner_ = {wheel_track_.x + 1,
+                          wheel_track_.y + 1,
+                          wheel_track_.w - 2,
+                          wheel_track_.h - 2};
 
     const int canvas_y = btn_y + btn_h + margin;
     const int canvas_h = std::max(80, wheel_panel_.y - margin - canvas_y);
     canvas_ = {margin, canvas_y, width_ - 2 * margin, canvas_h};
     canvas_inner_ = {canvas_.x + 3, canvas_.y + 24, canvas_.w - 6, std::max(20, canvas_.h - 27)};
+
+    const int prefix_len = int(sizeof(kCanvasHeaderPrefix) - 1);
+    canvas_brush_digit_x_ = canvas_.x + 10 + prefix_len * 6;
+    canvas_brush_digit_y_ = canvas_.y + 7;
 }
 
 void MouseUi::FillRect(int x, int y, int w, int h, uint16_t color) noexcept {
@@ -247,12 +260,22 @@ void MouseUi::DrawRectBorder(const Rect& r, int thickness, uint16_t color) noexc
 }
 
 void MouseUi::DrawChar(int x, int y, char c, int scale, uint16_t fg, uint16_t bg) noexcept {
+    if (scale <= 0) return;
     const uint8_t* rows = LookupGlyph(c);
     for (int ry = 0; ry < 7; ++ry) {
         const uint8_t bits = rows[ry];
-        for (int rx = 0; rx < 5; ++rx) {
-            const uint16_t color = (bits & (1u << (4 - rx))) ? fg : bg;
-            FillRect(x + rx * scale, y + ry * scale, scale, scale, color);
+        for (int sy = 0; sy < scale; ++sy) {
+            const int py = y + ry * scale + sy;
+            if (py < 0 || py >= height_) continue;
+            volatile uint16_t* row = pixels_ + size_t(py) * size_t(width_);
+            for (int rx = 0; rx < 5; ++rx) {
+                const uint16_t color = (bits & (1u << (4 - rx))) ? fg : bg;
+                const int px0 = x + rx * scale;
+                for (int sx = 0; sx < scale; ++sx) {
+                    const int px = px0 + sx;
+                    if (px >= 0 && px < width_) row[px] = color;
+                }
+            }
         }
     }
 }
@@ -274,6 +297,30 @@ void MouseUi::DrawText(int x,
     }
 }
 
+void MouseUi::DrawTextDiff(int x,
+                           int y,
+                           const char* text,
+                           char* cached,
+                           size_t cached_capacity,
+                           int scale,
+                           uint16_t fg,
+                           uint16_t bg) noexcept {
+    size_t i = 0;
+    for (; text[i] != '\0' && i + 1 < cached_capacity; ++i) {
+        if (cached[i] != text[i]) {
+            DrawChar(x + int(i) * 6 * scale, y, text[i], scale, fg, bg);
+            cached[i] = text[i];
+        }
+    }
+    for (size_t j = i; cached[j] != '\0' && j + 1 < cached_capacity; ++j) {
+        DrawChar(x + int(j) * 6 * scale, y, ' ', scale, fg, bg);
+        cached[j] = '\0';
+    }
+    if (i < cached_capacity) {
+        cached[i] = '\0';
+    }
+}
+
 void MouseUi::DrawTextCentered(const Rect& r,
                                const char* text,
                                int scale,
@@ -288,24 +335,32 @@ void MouseUi::DrawTextCentered(const Rect& r,
 
 void MouseUi::DrawInitialScene() noexcept {
     cursor_visible_ = false;
+    last_coord_text_[0] = '\0';
+    last_wheel_text_[0] = '\0';
+    last_wheel_thumb_x_ = -1;
+    drawn_hud_mask_ = 0xFFu;
+
     FillRect(0, 0, width_, height_, kBgColor);
     DrawTopBar();
     for (unsigned i = 0; i < kButtonCount; ++i) {
         DrawButton(i, false, false);
     }
     DrawCanvasFrame(true);
-    DrawWheelBar();
+    DrawWheelPanelFrame();
+    UpdateWheelReadout(true);
+    UpdateWheelTrack(true);
 }
 
 void MouseUi::DrawTopBar() noexcept {
     FillRect(top_bar_.x, top_bar_.y, top_bar_.w, top_bar_.h, kTopBarBg);
     FillRect(0, top_bar_.h - 2, width_, 2, kBorderMuted);
     DrawStatusPill();
-    DrawHudIndicators();
-    DrawCoordReadout();
+    DrawHudIndicators(true);
+    DrawCoordReadout(true);
 }
 
 void MouseUi::DrawStatusPill() noexcept {
+    HideCursorIfIntersects(status_pill_);
     const uint16_t bg = usb_online_ ? kStatusOkBg : kStatusWaitBg;
     FillRect(status_pill_.x, status_pill_.y, status_pill_.w, status_pill_.h, bg);
     DrawRectBorder(status_pill_, 1, kTextLight);
@@ -325,32 +380,56 @@ void MouseUi::DrawStatusPill() noexcept {
     DrawTextCentered(status_pill_, msg, scale, kTextLight, bg);
 }
 
-void MouseUi::DrawHudIndicators() noexcept {
+void MouseUi::DrawHudBadge(int index) noexcept {
     constexpr char kNames[3] = {'L', 'M', 'R'};
     constexpr uint8_t kMasks[3] = {0x01u, 0x04u, 0x02u};
     constexpr uint16_t kColors[3] = {kBadgeLeftBg, kBadgeMidBg, kBadgeRightBg};
 
-    for (int i = 0; i < 3; ++i) {
-        const bool active = usb_online_ && ((mouse_buttons_ & kMasks[i]) != 0);
-        const uint16_t bg = active ? kColors[i] : kBadgeIdleBg;
-        const uint16_t fg = active ? kTextDark : kTextMuted;
-        FillRect(lrm_badges_[i].x, lrm_badges_[i].y, lrm_badges_[i].w, lrm_badges_[i].h, bg);
-        DrawRectBorder(lrm_badges_[i], 1, active ? kTextLight : kBorderMuted);
-        const char label[2] = {kNames[i], '\0'};
-        DrawTextCentered(lrm_badges_[i], label, 2, fg, bg);
-    }
+    HideCursorIfIntersects(lrm_badges_[index]);
+    const bool active = usb_online_ && ((mouse_buttons_ & kMasks[index]) != 0);
+    const uint16_t bg = active ? kColors[index] : kBadgeIdleBg;
+    const uint16_t fg = active ? kTextDark : kTextMuted;
+    FillRect(lrm_badges_[index].x, lrm_badges_[index].y, lrm_badges_[index].w,
+             lrm_badges_[index].h, bg);
+    DrawRectBorder(lrm_badges_[index], 1, active ? kTextLight : kBorderMuted);
+    const char label[2] = {kNames[index], '\0'};
+    DrawTextCentered(lrm_badges_[index], label, 2, fg, bg);
 }
 
-void MouseUi::DrawCoordReadout() noexcept {
-    FillRect(coord_box_.x, coord_box_.y, coord_box_.w, coord_box_.h, kBadgeIdleBg);
-    DrawRectBorder(coord_box_, 1, kBorderMuted);
+void MouseUi::DrawHudIndicators(bool force_all) noexcept {
+    constexpr uint8_t kMasks[3] = {0x01u, 0x04u, 0x02u};
+    const uint8_t current_mask = usb_online_ ? static_cast<uint8_t>(mouse_buttons_ & 0x07u) : 0u;
+    for (int i = 0; i < 3; ++i) {
+        if (force_all || ((drawn_hud_mask_ ^ current_mask) & kMasks[i]) != 0) {
+            DrawHudBadge(i);
+        }
+    }
+    drawn_hud_mask_ = current_mask;
+}
+
+void MouseUi::DrawCoordReadout(bool force_frame) noexcept {
+    HideCursorIfIntersects(coord_box_);
+    if (force_frame) {
+        FillRect(coord_box_.x, coord_box_.y, coord_box_.w, coord_box_.h, kBadgeIdleBg);
+        DrawRectBorder(coord_box_, 1, kBorderMuted);
+        last_coord_text_[0] = '\0';
+    }
+
     char text[24]{};
     std::snprintf(text, sizeof(text), "X:%04d Y:%04d", cursor_x_, cursor_y_);
-    DrawTextCentered(coord_box_, text, 2, kTextLight, kBadgeIdleBg);
+    constexpr int kScale = 2;
+    const int tw = TextWidthPx(text, kScale);
+    const int th = 7 * kScale;
+    const int tx = coord_box_.x + (coord_box_.w - tw) / 2;
+    const int ty = coord_box_.y + (coord_box_.h - th) / 2;
+    DrawTextDiff(tx, ty, text, last_coord_text_, sizeof(last_coord_text_), kScale, kTextLight,
+                 kBadgeIdleBg);
 }
 
 void MouseUi::DrawButton(unsigned index, bool hovered, bool pressed) noexcept {
     const auto& btn = buttons_[index];
+    HideCursorIfIntersects(btn.rect);
+
     uint16_t bg = kBtnOffBg;
     if (!btn.toggleable) {
         bg = kResetBg;
@@ -380,11 +459,13 @@ void MouseUi::DrawButton(unsigned index, bool hovered, bool pressed) noexcept {
 
 void MouseUi::DrawButtonBorder(unsigned index, bool hovered, bool pressed) noexcept {
     const auto& btn = buttons_[index];
+    HideCursorIfIntersects(btn.rect);
     const uint16_t border = pressed ? kBorderPressed : (hovered ? kBorderHover : kBorderMuted);
     DrawRectBorder(btn.rect, 3, border);
 }
 
 void MouseUi::DrawCanvasFrame(bool clear_interior) noexcept {
+    HideCursorIfIntersects(canvas_);
     if (clear_interior) {
         FillRect(canvas_.x, canvas_.y, canvas_.w, canvas_.h, kCanvasBg);
     }
@@ -392,39 +473,101 @@ void MouseUi::DrawCanvasFrame(bool clear_interior) noexcept {
     DrawRectBorder(canvas_, 2, kBorderMuted);
 
     char header[64]{};
-    std::snprintf(header,
-                  sizeof(header),
-                  "DRAW PAD  L:CYAN  R:YELLOW  M:CENTER  WHEEL:BRUSH=%d",
-                  brush_radius_);
+    std::snprintf(header, sizeof(header), "%s%d", kCanvasHeaderPrefix, brush_radius_);
     DrawText(canvas_.x + 10, canvas_.y + 7, header, 1, kTextMuted, kTopBarBg);
 }
 
-void MouseUi::DrawWheelBar() noexcept {
+void MouseUi::UpdateCanvasBrushDigit() noexcept {
+    const Rect digit_rect{canvas_brush_digit_x_, canvas_brush_digit_y_, 6, 7};
+    HideCursorIfIntersects(digit_rect);
+    const char digit = static_cast<char>('0' + Clamp(brush_radius_, 0, 9));
+    DrawChar(canvas_brush_digit_x_, canvas_brush_digit_y_, digit, 1, kTextMuted, kTopBarBg);
+}
+
+void MouseUi::DrawWheelPanelFrame() noexcept {
+    HideCursorIfIntersects(wheel_panel_);
     FillRect(wheel_panel_.x, wheel_panel_.y, wheel_panel_.w, wheel_panel_.h, kTopBarBg);
     DrawRectBorder(wheel_panel_, 2, kBorderMuted);
-
-    char label[28]{};
-    std::snprintf(label, sizeof(label), "WHEEL:%+4ld", static_cast<long>(wheel_total_));
-    const Rect label_box{wheel_panel_.x + 10, wheel_panel_.y, 210, wheel_panel_.h};
-    DrawTextCentered(label_box, label, 2, kTextLight, kTopBarBg);
-
-    FillRect(wheel_track_.x, wheel_track_.y, wheel_track_.w, wheel_track_.h, kTrackBg);
     DrawRectBorder(wheel_track_, 1, kBorderMuted);
 
+    // Static center tick marks just above and below the track border.
+    const int center_x = wheel_track_.x + wheel_track_.w / 2;
+    FillRect(center_x - 1, wheel_track_.y - 3, 2, 3, kTextMuted);
+    FillRect(center_x - 1, wheel_track_.y + wheel_track_.h, 2, 3, kTextMuted);
+}
+
+void MouseUi::UpdateWheelReadout(bool force_all) noexcept {
+    HideCursorIfIntersects(wheel_label_box_);
+    if (force_all) {
+        last_wheel_text_[0] = '\0';
+    }
+
+    char label[28]{};
+    std::snprintf(label, sizeof(label), "WHEEL:%+5ld", static_cast<long>(wheel_total_));
+    constexpr int kScale = 2;
+    const int th = 7 * kScale;
+    const int tx = wheel_label_box_.x + 8;
+    const int ty = wheel_label_box_.y + (wheel_label_box_.h - th) / 2;
+    DrawTextDiff(tx, ty, label, last_wheel_text_, sizeof(last_wheel_text_), kScale, kTextLight,
+                 kTopBarBg);
+}
+
+uint16_t MouseUi::WheelTrackColumnColor(int px, int py, int thumb_x) const noexcept {
+    if (px >= (thumb_x - kWheelThumbHalf) && px < (thumb_x + kWheelThumbHalf)) {
+        return kTrackThumb;
+    }
+    const int center_x = wheel_track_.x + wheel_track_.w / 2;
+    if (px == center_x - 1 || px == center_x) {
+        return kTextMuted;
+    }
+    const int fill_y0 = wheel_track_.y + 3;
+    const int fill_y1 = wheel_track_.y + wheel_track_.h - 3;
+    if (py >= fill_y0 && py < fill_y1) {
+        const int fill_x0 = std::min(center_x, thumb_x);
+        const int fill_x1 = std::max(center_x, thumb_x);
+        if (px >= fill_x0 && px < fill_x1) {
+            return kTrackFill;
+        }
+    }
+    return kTrackBg;
+}
+
+void MouseUi::UpdateWheelTrack(bool force_all) noexcept {
     const int clamped = Clamp(int(wheel_total_), -kWheelVisualLimit, kWheelVisualLimit);
     const int center_x = wheel_track_.x + wheel_track_.w / 2;
     const int usable_half = (wheel_track_.w - 12) / 2;
     const int thumb_x = center_x + (clamped * usable_half) / kWheelVisualLimit;
 
-    // Fill from center to thumb.
-    if (thumb_x > center_x) {
-        FillRect(center_x, wheel_track_.y + 3, thumb_x - center_x, wheel_track_.h - 6, kTrackFill);
-    } else if (thumb_x < center_x) {
-        FillRect(thumb_x, wheel_track_.y + 3, center_x - thumb_x, wheel_track_.h - 6, kTrackFill);
+    if (!force_all && last_wheel_thumb_x_ == thumb_x) {
+        return;
     }
-    // Center tick and thumb.
-    FillRect(center_x - 1, wheel_track_.y - 3, 2, wheel_track_.h + 6, kTextMuted);
-    FillRect(thumb_x - 4, wheel_track_.y + 1, 8, wheel_track_.h - 2, kTrackThumb);
+
+    const int inner_x0 = wheel_track_inner_.x;
+    const int inner_x1 = wheel_track_inner_.x + wheel_track_inner_.w;
+    const int inner_y0 = wheel_track_inner_.y;
+    const int inner_y1 = wheel_track_inner_.y + wheel_track_inner_.h;
+
+    int dirty_x0 = inner_x0;
+    int dirty_x1 = inner_x1;
+    if (!force_all && last_wheel_thumb_x_ >= 0) {
+        const int lo = std::min(last_wheel_thumb_x_, thumb_x) - kWheelThumbHalf;
+        const int hi = std::max(last_wheel_thumb_x_, thumb_x) + kWheelThumbHalf;
+        dirty_x0 = std::max(inner_x0, lo);
+        dirty_x1 = std::min(inner_x1, hi);
+    }
+
+    const Rect dirty_rect{dirty_x0, inner_y0, dirty_x1 - dirty_x0, inner_y1 - inner_y0};
+    HideCursorIfIntersects(dirty_rect);
+
+    // Single-pass pixel write: each pixel receives its final color directly without erase flicker.
+    for (int py = inner_y0; py < inner_y1; ++py) {
+        volatile uint16_t* row = pixels_ + size_t(py) * size_t(width_);
+        for (int px = dirty_x0; px < dirty_x1; ++px) {
+            row[px] = WheelTrackColumnColor(px, py, thumb_x);
+        }
+    }
+
+    last_wheel_thumb_x_ = thumb_x;
 }
 
 void MouseUi::PaintBrushDot(int cx, int cy, int radius, uint16_t color) noexcept {
@@ -442,6 +585,14 @@ void MouseUi::PaintBrushStroke(int x0,
                                int y1,
                                int radius,
                                uint16_t color) noexcept {
+    const int min_x = std::max(canvas_inner_.x, std::min(x0, x1) - radius);
+    const int min_y = std::max(canvas_inner_.y, std::min(y0, y1) - radius);
+    const int max_x = std::min(canvas_inner_.x + canvas_inner_.w, std::max(x0, x1) + radius + 1);
+    const int max_y = std::min(canvas_inner_.y + canvas_inner_.h, std::max(y0, y1) + radius + 1);
+    if (min_x >= max_x || min_y >= max_y) return;
+
+    HideCursorIfIntersects(Rect{min_x, min_y, max_x - min_x, max_y - min_y});
+
     int dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
     int dy = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
     const int sx = (x0 < x1) ? 1 : -1;
@@ -470,13 +621,27 @@ uint16_t MouseUi::CursorFillColor() const noexcept {
     return kTextLight;
 }
 
+bool MouseUi::CursorIntersects(const Rect& r) const noexcept {
+    if (!cursor_visible_) return false;
+    const Rect cursor_rect{saved_x_, saved_y_, saved_w_, saved_h_};
+    return cursor_rect.Intersects(r);
+}
+
+void MouseUi::HideCursorIfIntersects(const Rect& r) noexcept {
+    if (CursorIntersects(r)) {
+        HideCursor();
+    }
+}
+
 void MouseUi::HideCursor() noexcept {
     if (!cursor_visible_) return;
     for (int ry = 0; ry < saved_h_; ++ry) {
         volatile uint16_t* row = pixels_ + size_t(saved_y_ + ry) * size_t(width_) + saved_x_;
         const uint16_t* src = saved_bg_ + ry * kCursorW;
         for (int rx = 0; rx < saved_w_; ++rx) {
-            row[rx] = src[rx];
+            if (kCursorSprite[ry][rx] != 0) {
+                row[rx] = src[rx];
+            }
         }
     }
     cursor_visible_ = false;
@@ -490,8 +655,8 @@ void MouseUi::ShowCursor() noexcept {
     saved_y_ = Clamp(cursor_y_, 0, height_ - 1);
     saved_w_ = std::min(kCursorW, width_ - saved_x_);
     saved_h_ = std::min(kCursorH, height_ - saved_y_);
+    cursor_fill_ = CursorFillColor();
 
-    const uint16_t fill = CursorFillColor();
     for (int ry = 0; ry < saved_h_; ++ry) {
         volatile uint16_t* row = pixels_ + size_t(saved_y_ + ry) * size_t(width_) + saved_x_;
         uint16_t* dst = saved_bg_ + ry * kCursorW;
@@ -501,11 +666,85 @@ void MouseUi::ShowCursor() noexcept {
             if (px == 1) {
                 row[rx] = 0x0000;
             } else if (px == 2) {
-                row[rx] = fill;
+                row[rx] = cursor_fill_;
             }
         }
     }
     cursor_visible_ = true;
+}
+
+void MouseUi::UpdateCursor(int new_x, int new_y, uint16_t new_fill) noexcept {
+    if (!usb_online_) return;
+    if (!cursor_visible_) {
+        ShowCursor();
+        return;
+    }
+
+    const int nx = Clamp(new_x, 0, width_ - 1);
+    const int ny = Clamp(new_y, 0, height_ - 1);
+    if (nx == saved_x_ && ny == saved_y_ && new_fill == cursor_fill_) {
+        return;
+    }
+
+    const int nw = std::min(kCursorW, width_ - nx);
+    const int nh = std::min(kCursorH, height_ - ny);
+
+    // 1. Capture clean background under the new cursor position (sourcing overlapped pixels
+    //    from the previous save-under buffer instead of the old cursor pixels).
+    uint16_t new_saved[kCursorW * kCursorH]{};
+    for (int ry = 0; ry < nh; ++ry) {
+        const int py = ny + ry;
+        volatile uint16_t* row = pixels_ + size_t(py) * size_t(width_);
+        uint16_t* dst = new_saved + ry * kCursorW;
+        const bool y_in_old = (py >= saved_y_ && py < (saved_y_ + saved_h_));
+        for (int rx = 0; rx < nw; ++rx) {
+            const int px = nx + rx;
+            if (y_in_old && px >= saved_x_ && px < (saved_x_ + saved_w_)) {
+                dst[rx] = saved_bg_[(py - saved_y_) * kCursorW + (px - saved_x_)];
+            } else {
+                dst[rx] = row[px];
+            }
+        }
+    }
+
+    // 2. Draw the new cursor first so it is never absent from the scanout framebuffer.
+    for (int ry = 0; ry < nh; ++ry) {
+        volatile uint16_t* row = pixels_ + size_t(ny + ry) * size_t(width_) + nx;
+        for (int rx = 0; rx < nw; ++rx) {
+            const uint8_t px = kCursorSprite[ry][rx];
+            if (px == 1) {
+                row[rx] = 0x0000;
+            } else if (px == 2) {
+                row[rx] = new_fill;
+            }
+        }
+    }
+
+    // 3. Restore only the old cursor pixels not covered by the new cursor sprite.
+    for (int ry = 0; ry < saved_h_; ++ry) {
+        const int py = saved_y_ + ry;
+        volatile uint16_t* row = pixels_ + size_t(py) * size_t(width_);
+        const uint16_t* src = saved_bg_ + ry * kCursorW;
+        const bool y_in_new = (py >= ny && py < (ny + nh));
+        for (int rx = 0; rx < saved_w_; ++rx) {
+            if (kCursorSprite[ry][rx] == 0) continue;
+            const int px = saved_x_ + rx;
+            if (y_in_new && px >= nx && px < (nx + nw) &&
+                kCursorSprite[py - ny][px - nx] != 0) {
+                continue;
+            }
+            row[px] = src[rx];
+        }
+    }
+
+    saved_x_ = nx;
+    saved_y_ = ny;
+    saved_w_ = nw;
+    saved_h_ = nh;
+    cursor_fill_ = new_fill;
+    for (int i = 0; i < kCursorW * kCursorH; ++i) {
+        saved_bg_[i] = new_saved[i];
+    }
 }
 
 int MouseUi::HitTestButton(int px, int py) const noexcept {
@@ -532,13 +771,13 @@ void MouseUi::SetUsbOnline(bool online,
     }
 
     DrawStatusPill();
-    DrawHudIndicators();
+    DrawHudIndicators(true);
     if (online) {
         hovered_button_ = HitTestButton(cursor_x_, cursor_y_);
         if (hovered_button_ >= 0) {
             DrawButtonBorder(unsigned(hovered_button_), true, false);
         }
-        DrawCoordReadout();
+        DrawCoordReadout(false);
         ShowCursor();
     }
 }
@@ -558,8 +797,6 @@ UiAction MouseUi::OnMouseInput(int8_t dx, int8_t dy, int8_t wheel, uint8_t butto
     const bool moved = (cursor_x_ != prev_x) || (cursor_y_ != prev_y);
     const uint8_t changed = static_cast<uint8_t>(prev_buttons ^ buttons);
     const uint8_t pressed = static_cast<uint8_t>(changed & buttons);
-
-    HideCursor();
 
     if (pressed & 0x04u) {
         cursor_x_ = width_ / 2;
@@ -594,7 +831,8 @@ UiAction MouseUi::OnMouseInput(int8_t dx, int8_t dy, int8_t wheel, uint8_t butto
             wheel_total_ = 0;
             brush_radius_ = 2;
             DrawCanvasFrame(true);
-            DrawWheelBar();
+            UpdateWheelReadout(false);
+            UpdateWheelTrack(false);
             DrawButton(idx, true, true);
             action.kind = ActionKind::kResetAll;
             action.button_index = idx;
@@ -630,9 +868,10 @@ UiAction MouseUi::OnMouseInput(int8_t dx, int8_t dy, int8_t wheel, uint8_t butto
                                      kMaxBrushRadius);
         if (next_brush != brush_radius_) {
             brush_radius_ = next_brush;
-            DrawCanvasFrame(false);
+            UpdateCanvasBrushDigit();
         }
-        DrawWheelBar();
+        UpdateWheelReadout(false);
+        UpdateWheelTrack(false);
     }
 
     // Draw on canvas when LMB or RMB is held inside the interior pad.
@@ -641,18 +880,18 @@ UiAction MouseUi::OnMouseInput(int8_t dx, int8_t dy, int8_t wheel, uint8_t butto
         if (moved && canvas_inner_.Contains(prev_x, prev_y) && (prev_buttons & 0x03u) != 0) {
             PaintBrushStroke(prev_x, prev_y, cursor_x_, cursor_y_, brush_radius_, ink);
         } else {
-            PaintBrushDot(cursor_x_, cursor_y_, brush_radius_, ink);
+            PaintBrushStroke(cursor_x_, cursor_y_, cursor_x_, cursor_y_, brush_radius_, ink);
         }
     }
 
     if (changed != 0) {
-        DrawHudIndicators();
+        DrawHudIndicators(false);
     }
     if (moved || action.kind == ActionKind::kCentered) {
-        DrawCoordReadout();
+        DrawCoordReadout(false);
     }
 
-    ShowCursor();
+    UpdateCursor(cursor_x_, cursor_y_, CursorFillColor());
     return action;
 }
 
