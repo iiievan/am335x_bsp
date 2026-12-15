@@ -1,4 +1,5 @@
 set(USB0_CDC_TARGET am335x_usb0_cdc_console)
+option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" OFF)
 
 set(FREERTOS_LOG_RTT 1)
 set(FREERTOS_LOG_UART 1)
@@ -29,6 +30,7 @@ add_am335x_firmware(${USB0_CDC_TARGET}
         AM335X_FREERTOS=1
         AM335X_FREERTOS_LOG_RTT=${FREERTOS_LOG_RTT}
         AM335X_FREERTOS_LOG_UART=${FREERTOS_LOG_UART}
+        AM335X_USB0_HS_NEGOTIATION=$<BOOL:${AM335X_USB0_HS_NEGOTIATION}>
 )
 
 am335x_use_board_init(${USB0_CDC_TARGET} FreeRtosInit)

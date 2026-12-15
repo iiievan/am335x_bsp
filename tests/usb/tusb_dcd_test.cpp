@@ -130,6 +130,58 @@ int main() {
     assert(dev0.FADDR.b.FUNCADDR == 7u);
     assert(TinyUsbDevice::GetStats(PortId::kUsb0).address == 7u);
 
+    // 2b. Verify EP0 DATA OUT (7 bytes, e.g. CDC SET_LINE_CODING) -> STATUS IN handoff
+    uint8_t line_coding_rx[7]{};
+    assert(dcd_edpt_xfer(0u, 0x00u, line_coding_rx, 7u, false));
+    dev0.EP0.CSR0.reg = DevCsr0::kRxReady;
+    const_cast<REGS::USB::MUSB_COUNT0_reg_t&>(dev0.EP0.COUNT0).b.COUNT = 7u;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+    // RXPKTRDY must stay parked until usbd arms STATUS IN ZLP (ServicedRxPktRdy | DataEnd)
+    assert(dcd_edpt_xfer(0u, 0x80u, nullptr, 0u, false));
+    assert((dev0.EP0.CSR0.reg & (DevCsr0::kServicedRxReady | DevCsr0::kDataEnd)) ==
+           (DevCsr0::kServicedRxReady | DevCsr0::kDataEnd));
+    dev0.EP0.CSR0.reg = 0;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+
+    // 2c. Multi-packet EP0 DATA IN (75-byte CDC Config Descriptor = 64B + 11B):
+    //     Chunk 1 (64B) must NOT set DATAEND; Chunk 2 (11B) MUST set TXRDY | DATAEND.
+    //     Put wLength=75 (0x004B) in FIFO0 word1? Since mock FIFO[0] is one 32-bit reg,
+    //     both 4-byte reads return the same word: choose 0x004B0000 so bytes [6..7] == 0x004B (75)!
+    dev0.FIFO[0].reg = 0x004B0080u;  // byte0=0x80 (IN), bytes[2..3]=bytes[6..7]=0x004B (wLength=75)
+    dev0.EP0.CSR0.reg = DevCsr0::kRxReady;
+    const_cast<REGS::USB::MUSB_COUNT0_reg_t&>(dev0.EP0.COUNT0).b.COUNT = 8u;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+
+    uint8_t cfg_chunk[64]{};
+    // Chunk 1: 64 bytes of 75 -> TXRDY ONLY (no DATAEND!)
+    assert(dcd_edpt_xfer(0u, 0x80u, cfg_chunk, 64u, false));
+    assert((dev0.EP0.CSR0.reg & DevCsr0::kTxReady) != 0u);
+    assert((dev0.EP0.CSR0.reg & DevCsr0::kDataEnd) == 0u);
+
+    // Chunk 1 TX complete IRQ
+    dev0.EP0.CSR0.reg = 0;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+
+    // Chunk 2: remaining 11 bytes -> TXRDY | DATAEND!
+    assert(dcd_edpt_xfer(0u, 0x80u, cfg_chunk, 11u, false));
+    assert((dev0.EP0.CSR0.reg & (DevCsr0::kTxReady | DevCsr0::kDataEnd)) ==
+           (DevCsr0::kTxReady | DevCsr0::kDataEnd));
+
+    // Chunk 2 TX complete IRQ + Status OUT ZLP
+    dev0.EP0.CSR0.reg = 0;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+    assert(dcd_edpt_xfer(0u, 0x00u, nullptr, 0u, false));
+
     // 3. Open CDC Bulk IN (0x82, 512B) and Bulk OUT (0x02, 512B) + Notify IN (0x81, 8B)
     tusb_desc_endpoint_t ep_notif{};
     ep_notif.bLength = sizeof(ep_notif);

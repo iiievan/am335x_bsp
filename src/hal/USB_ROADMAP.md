@@ -96,10 +96,9 @@
   * Инициализация `USB0` в Peripheral-режиме (`usb_ctrl0`, `IDDIG=1`, детект VBUS от ПК, `IRQ 18`).
   * Реализация контракта TinyUSB Device (`dcd_init`, `dcd_int_enable/disable`, `dcd_int_handler`, `dcd_set_address`, `dcd_connect/disconnect`, `dcd_edpt0_status_complete`, `dcd_edpt_open/close_all`, `dcd_edpt_xfer`, `dcd_edpt_stall/clear_stall`).
   * Обработка системных событий шины (`Bus Reset`, `Suspend`, `Resume`, `SOF`) и корректная работа `EP0` (`SETUP` -> `DATA` -> `STATUS`, отложенная запись `FADDR` после завершения статуса `SET_ADDRESS`).
-* [ ] **Класс CDC ACM поверх TinyUSB (`tud_cdc_*`):**
-  * Настройка дескрипторов и включение `CFG_TUD_CDC=1` в `tusb_config.h`, запуск задачи `tud_task()` в FreeRTOS.
-  * Потокобезопасный `UsbCdcSink` для `src/log/` (кольцевой буфер / неблокирующий сброс без торможения критичных задач).
-  * Подключение существующего интерактивного CLI (`examples/uart_cli`) к каналу CDC VCP.
+* [x] **Класс CDC ACM поверх TinyUSB (`tud_cdc_*`, `examples/usb0_cdc_console`):**
+  * Настройка FS/HS дескрипторов, `CFG_TUD_CDC=1` и задача `tud_task()` в FreeRTOS.
+  * Интерактивная CLI-консоль (`help`, `stats`, `uptime`, `led`, эхо) проверена на железе во всех трёх конфигурациях (`Debug`, `RelWithDebInfo`, `Release` с microSD) — ранние загрузочные логи осознанно оставлены на `UART0`/`RTT`.
 * **Что взять из StarterWare:**
   * `drivers/usb.c` (функции `USBDev*`) и `usblib/device/usbdenum.c` — сверка тонкостей Peripheral-режима MUSB: флаги `PERI_CSR0` (`RXPKTRDY`, `SERVICED_RXPKTRDY`, `DATAEND`, `SENTSTALL`), поведение `TXCSR`/`RXCSR` и момент обновления `FADDR`.
 
@@ -165,7 +164,7 @@
 | **0** | Bring-up `USB1` + `MPI7002` | `USB1` (PIO polling) | Живые координаты тача, VBUS-recovery, `USB.hpp` | **Готово** |
 | **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | **Готово** |
 | **2** | TinyUSB + свой **HCD** + Mouse/Touch | `USB1` (Host + FreeRTOS) | Свой HCD-адаптер, `examples/hdmi_mouse_tinyusb` (HID/Hub + HDMI UI) | **Готово** |
-| **3** | TinyUSB + свой **DCD** + CDC | `USB0` (Device + FreeRTOS) | Свой DCD-адаптер, VCP логи и CLI по USB | План |
+| **3** | TinyUSB + свой **DCD** + CDC | `USB0` (Device + FreeRTOS) | Свой DCD-адаптер, `examples/usb0_cdc_console` (CDC ACM VCP) | **Готово** |
 | **4** | HID, MSC (microSD), Composite | `USB0` (TinyUSB Device) | Запись `MLO`/`APP.BIN` как на флешку + арбитраж SD | План |
 | **5** | Хабы, MSC, Bluetooth, Wi-Fi | `USB1` (TinyUSB Host) | Полная хост-периферия, обновление с флешки, сеть | План |
 | **6** | `CPPI 4.1 DMA` (опционально) | `USBSS` (`IRQ 17`) | Разгрузка CPU и скорость Bulk для MSC / Wi-Fi | Опция |

@@ -21,8 +21,13 @@ extern "C" {
 #define CFG_TUSB_DEBUG            0
 #endif
 
-// USB0 (mini-B port on BeagleBone Black) is rhport 0 in Device mode (High-Speed capable)
+// USB0 (mini-B port on BeagleBone Black) is rhport 0 in Device mode.
+// Default to Full-Speed so 12 Mbps USB isolators work cleanly without Chirp reflection.
+#if defined(AM335X_USB0_HS_NEGOTIATION) && AM335X_USB0_HS_NEGOTIATION
 #define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_HIGH_SPEED)
+#else
+#define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_FULL_SPEED)
+#endif
 
 #define CFG_TUSB_MEM_SECTION
 #define CFG_TUSB_MEM_ALIGN        __attribute__((aligned(64)))

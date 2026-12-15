@@ -37,7 +37,6 @@ enum class Ep0DevState : uint8_t {
     kDataIn,
     kDataOut,
     kStatusIn,
-    kStatusOut,
 };
 
 struct DevEpSlot {
@@ -65,15 +64,19 @@ struct DevPortState {
 
     FifoAllocator fifo_allocator{};
 
-    // EP0 state machine
+    // EP0 control transfer state machine
     Ep0DevState ep0_state = Ep0DevState::kIdle;
     uint8_t pending_addr = 0;
     uint8_t active_addr = 0;
     bool ep0_rxrdy_cleared = false;
+    uint16_t ep0_remain_wlength = 0;
+    bool ep0_last_in_packet = false;
     uint8_t* ep0_buf = nullptr;
     uint16_t ep0_total_len = 0;
     uint16_t ep0_xferred = 0;
     uint16_t ep0_in_flight = 0;
+    bool ep0_deferred_setup_valid = false;
+    uint8_t ep0_deferred_setup[8]{};
 
     // Non-control endpoints EP1..15: in_eps = Device->Host (TX), out_eps = Host->Device (RX)
     DevEpSlot in_eps[kMaxLocalEps]{};
@@ -171,6 +174,36 @@ void EmitDevXferComplete(uint8_t rhport,
     dcd_event_xfer_complete(rhport, ep_addr, len, static_cast<uint8_t>(result), in_isr);
 }
 
+void DispatchEp0Setup(uint8_t rhport, const uint8_t setup[8], bool in_isr) noexcept {
+    auto& st = s_dev_ports[rhport];
+    st.ep0_remain_wlength =
+        static_cast<uint16_t>(setup[6]) | (static_cast<uint16_t>(setup[7]) << 8u);
+    st.ep0_last_in_packet = false;
+    st.ep0_rxrdy_cleared = false;
+    st.ep0_state = Ep0DevState::kIdle;
+    ++st.setup_packets;
+    dcd_event_setup_received(rhport, setup, in_isr);
+}
+
+void TryReplayDeferredSetup(uint8_t rhport, bool in_isr) noexcept {
+    auto& st = s_dev_ports[rhport];
+    if (!st.ep0_deferred_setup_valid) {
+        return;
+    }
+    uint8_t setup[8]{};
+    std::memcpy(setup, st.ep0_deferred_setup, sizeof(setup));
+    st.ep0_deferred_setup_valid = false;
+    DispatchEp0Setup(rhport, setup, in_isr);
+}
+
+void CaptureCoalescedSetupIfPresent(AM335x_MUSB_DEV_Type& core, DevPortState& st) noexcept {
+    if ((core.EP0.CSR0.reg & DevCsr0::kRxReady) && core.EP0.COUNT0.b.COUNT == 8u &&
+        !st.ep0_deferred_setup_valid) {
+        ReadDevFifo(core, 0u, st.ep0_deferred_setup, sizeof(st.ep0_deferred_setup));
+        st.ep0_deferred_setup_valid = true;
+    }
+}
+
 void ResetAllDeviceEndpoints(uint8_t rhport) noexcept {
     const PortId port = ToPortId(rhport);
     auto& st = s_dev_ports[rhport];
@@ -208,14 +241,24 @@ void ResetAllDeviceEndpoints(uint8_t rhport) noexcept {
     st.fifo_allocator.Reset();
     st.ep0_state = Ep0DevState::kIdle;
     st.ep0_rxrdy_cleared = false;
+    st.ep0_remain_wlength = 0;
+    st.ep0_last_in_packet = false;
     st.ep0_buf = nullptr;
     st.ep0_total_len = 0;
     st.ep0_xferred = 0;
     st.ep0_in_flight = 0;
+    st.ep0_deferred_setup_valid = false;
     DataSyncBarrier();
 }
 
 void StartEp0InPacket(AM335x_MUSB_DEV_Type& core, DevPortState& st) noexcept {
+    // Release shared FIFO0 from RX (SETUP) mode BEFORE loading TX bytes (TRM 16.3.6.2.1).
+    if (!st.ep0_rxrdy_cleared) {
+        core.EP0.CSR0.reg = DevCsr0::kServicedRxReady;
+        st.ep0_rxrdy_cleared = true;
+        DataSyncBarrier();
+    }
+
     const uint16_t remaining = static_cast<uint16_t>(st.ep0_total_len - st.ep0_xferred);
     const uint16_t chunk = remaining < kEp0Mps ? remaining : kEp0Mps;
     if (chunk > 0 && st.ep0_buf != nullptr) {
@@ -223,12 +266,20 @@ void StartEp0InPacket(AM335x_MUSB_DEV_Type& core, DevPortState& st) noexcept {
     }
     st.ep0_in_flight = chunk;
 
-    uint16_t csr = DevCsr0::kTxReady;
-    if (!st.ep0_rxrdy_cleared) {
-        csr |= DevCsr0::kServicedRxReady;
-        st.ep0_rxrdy_cleared = true;
+    if (chunk >= st.ep0_remain_wlength) {
+        st.ep0_remain_wlength = 0;
+    } else {
+        st.ep0_remain_wlength = static_cast<uint16_t>(st.ep0_remain_wlength - chunk);
     }
-    if (chunk < kEp0Mps || (st.ep0_xferred + chunk) >= st.ep0_total_len) {
+
+    // TinyUSB submits EP0 DATA IN in <= 64-byte chunks per dcd_edpt_xfer() call.
+    // Set DATAEND ONLY when the entire control transfer's DATA stage finishes
+    // (short packet / ZLP, or SETUP wLength exhausted) — never on an intermediate 64B chunk!
+    const bool data_stage_done = (chunk < kEp0Mps) || (st.ep0_remain_wlength == 0u);
+    st.ep0_last_in_packet = data_stage_done;
+
+    uint16_t csr = DevCsr0::kTxReady;
+    if (data_stage_done) {
         csr |= DevCsr0::kDataEnd;
     }
     core.EP0.CSR0.reg = csr;
@@ -305,6 +356,7 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
         core.EP0.CSR0.reg = 0;  // Clear SENTSTALL (W0C).
         st.ep0_state = Ep0DevState::kIdle;
         st.ep0_rxrdy_cleared = false;
+        st.ep0_deferred_setup_valid = false;
         DataSyncBarrier();
     }
 
@@ -312,6 +364,7 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
         core.EP0.CSR0.reg = DevCsr0::kServicedSetupEnd;
         st.ep0_state = Ep0DevState::kIdle;
         st.ep0_rxrdy_cleared = false;
+        st.ep0_deferred_setup_valid = false;
         DataSyncBarrier();
     }
 
@@ -329,10 +382,18 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
     }
 
     switch (st.ep0_state) {
-        case Ep0DevState::kDataIn:
+        case Ep0DevState::kDataIn: {
+            if (csr & DevCsr0::kTxReady) {
+                return;  // Packet still transmitting.
+            }
             st.ep0_xferred = static_cast<uint16_t>(st.ep0_xferred + st.ep0_in_flight);
             st.ep0_in_flight = 0;
             if (st.ep0_xferred >= st.ep0_total_len) {
+                if (st.ep0_last_in_packet) {
+                    // If the next SETUP already coalesced right after STATUS OUT, stash it
+                    // so it replays cleanly once usbd completes the STATUS OUT stage.
+                    CaptureCoalescedSetupIfPresent(core, st);
+                }
                 st.ep0_state = Ep0DevState::kIdle;
                 EmitDevXferComplete(rhport, tu_edpt_addr(0, TUSB_DIR_IN), st.ep0_xferred,
                                     XFER_RESULT_SUCCESS, true);
@@ -340,8 +401,14 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
                 StartEp0InPacket(core, st);
             }
             return;
+        }
 
         case Ep0DevState::kStatusIn:
+            // If we are holding RXPKTRDY from the last DATA OUT packet, wait for usbd
+            // to call dcd_edpt_xfer(EP0_IN, 0) instead of firing early on a stale IRQ.
+            if (!st.ep0_rxrdy_cleared) {
+                return;
+            }
             st.ep0_state = Ep0DevState::kIdle;
             EmitDevXferComplete(rhport, tu_edpt_addr(0, TUSB_DIR_IN), 0u, XFER_RESULT_SUCCESS,
                                 true);
@@ -359,26 +426,33 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
                     ReadDevFifo(core, 0u, st.ep0_buf + st.ep0_xferred, take);
                 }
                 st.ep0_xferred = static_cast<uint16_t>(st.ep0_xferred + take);
-                const bool done = (count < kEp0Mps || st.ep0_xferred >= st.ep0_total_len);
-                core.EP0.CSR0.reg =
-                    done ? (DevCsr0::kServicedRxReady | DevCsr0::kDataEnd) : DevCsr0::kServicedRxReady;
-                DataSyncBarrier();
-                if (done) {
+                if (count >= st.ep0_remain_wlength) {
+                    st.ep0_remain_wlength = 0;
+                } else {
+                    st.ep0_remain_wlength = static_cast<uint16_t>(st.ep0_remain_wlength - count);
+                }
+                const bool data_stage_done = (count < kEp0Mps) || (st.ep0_remain_wlength == 0u);
+                if (data_stage_done) {
+                    // Hold RXPKTRDY until usbd processes the payload and arms STATUS IN
+                    // (ServicedRxPktRdy | DataEnd in a single register write).
+                    st.ep0_rxrdy_cleared = false;
+                    st.ep0_state = Ep0DevState::kStatusIn;
+                    EmitDevXferComplete(rhport, tu_edpt_addr(0, TUSB_DIR_OUT), st.ep0_xferred,
+                                        XFER_RESULT_SUCCESS, true);
+                } else if (st.ep0_xferred >= st.ep0_total_len) {
+                    // Multi-packet DATA OUT chunk finished; hold RXPKTRDY as NAK flow control
+                    // until usbd calls dcd_edpt_xfer() for the next DATA OUT chunk.
+                    st.ep0_rxrdy_cleared = false;
                     st.ep0_state = Ep0DevState::kIdle;
                     EmitDevXferComplete(rhport, tu_edpt_addr(0, TUSB_DIR_OUT), st.ep0_xferred,
                                         XFER_RESULT_SUCCESS, true);
+                } else {
+                    core.EP0.CSR0.reg = DevCsr0::kServicedRxReady;
+                    st.ep0_rxrdy_cleared = true;
+                    DataSyncBarrier();
                 }
             }
             return;
-
-        case Ep0DevState::kStatusOut:
-            st.ep0_state = Ep0DevState::kIdle;
-            EmitDevXferComplete(rhport, tu_edpt_addr(0, TUSB_DIR_OUT), 0u, XFER_RESULT_SUCCESS,
-                                true);
-            if (!(core.EP0.CSR0.reg & DevCsr0::kRxReady)) {
-                return;
-            }
-            break;
 
         case Ep0DevState::kIdle:
             break;
@@ -386,13 +460,14 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
 
     // Idle state: a fresh 8-byte SETUP packet arrived in FIFO0.
     if (core.EP0.CSR0.reg & DevCsr0::kRxReady) {
+        if (st.ep0_deferred_setup_valid) {
+            return;  // Already unloaded and waiting for STATUS OUT retirement.
+        }
         const uint8_t count = core.EP0.COUNT0.b.COUNT;
         if (count == 8u) {
             uint8_t setup[8]{};
             ReadDevFifo(core, 0u, setup, sizeof(setup));
-            st.ep0_rxrdy_cleared = false;
-            ++st.setup_packets;
-            dcd_event_setup_received(rhport, setup, true);
+            DispatchEp0Setup(rhport, setup, true);
         } else {
             core.EP0.CSR0.reg = DevCsr0::kServicedRxReady;
             DataSyncBarrier();
@@ -768,26 +843,31 @@ bool dcd_edpt_xfer(uint8_t rhport,
 
         if (is_in) {
             if (total_bytes == 0u) {
-                // Status IN ZLP
-                st.ep0_state = Ep0DevState::kStatusIn;
-                uint16_t csr = DevCsr0::kDataEnd;
                 if (!st.ep0_rxrdy_cleared) {
-                    csr |= DevCsr0::kServicedRxReady;
+                    // STATUS IN ZLP (wLength==0 request or after DATA OUT):
+                    // ServicedRxPktRdy | DataEnd (no TxPktRdy) triggers automatic ZLP.
+                    st.ep0_state = Ep0DevState::kStatusIn;
                     st.ep0_rxrdy_cleared = true;
+                    core.EP0.CSR0.reg = DevCsr0::kServicedRxReady | DevCsr0::kDataEnd;
+                    DataSyncBarrier();
                 } else {
-                    csr |= DevCsr0::kTxReady;
+                    // DATA IN trailing ZLP (exact-multiple descriptor < wLength):
+                    // TxPktRdy | DataEnd sends a 0-byte DATA IN packet and ends Data stage.
+                    st.ep0_state = Ep0DevState::kDataIn;
+                    st.ep0_last_in_packet = true;
+                    core.EP0.CSR0.reg = DevCsr0::kTxReady | DevCsr0::kDataEnd;
+                    DataSyncBarrier();
                 }
-                core.EP0.CSR0.reg = csr;
-                DataSyncBarrier();
             } else {
                 st.ep0_state = Ep0DevState::kDataIn;
                 StartEp0InPacket(core, st);
             }
         } else {
             if (total_bytes == 0u) {
-                // Status OUT ZLP (hardware handles OUT status after DATAEND on IN)
+                // STATUS OUT ZLP (handled by MUSB hardware after DATAEND on last DATA IN).
                 st.ep0_state = Ep0DevState::kIdle;
                 EmitDevXferComplete(rhport, ep_addr, 0u, XFER_RESULT_SUCCESS, is_isr);
+                TryReplayDeferredSetup(rhport, is_isr);
             } else {
                 st.ep0_state = Ep0DevState::kDataOut;
                 if (!st.ep0_rxrdy_cleared) {
@@ -842,6 +922,12 @@ void dcd_edpt_stall(uint8_t rhport, uint8_t ep_addr) {
 
     const IrqGuard guard;
     if (epn == 0u) {
+        if (st.ep0_deferred_setup_valid) {
+            // Next SETUP already arrived for a fresh request; do not stall it.
+            st.ep0_state = Ep0DevState::kIdle;
+            TryReplayDeferredSetup(rhport, false);
+            return;
+        }
         uint16_t csr = DevCsr0::kSendStall;
         if (!st.ep0_rxrdy_cleared) {
             csr |= DevCsr0::kServicedRxReady;
@@ -911,6 +997,8 @@ void dcd_int_handler(uint8_t rhport) {
     if (usb_stat & WrapperIrq1::kResetBabble) {
         ResetAllDeviceEndpoints(rhport);
         core.FADDR.reg = 0;
+        core.INTRTXE.reg = WrapperIrq0::kEp0;
+        core.INTRRXE.reg = 0;
         st.active_addr = 0;
         st.pending_addr = 0;
         st.connected = true;

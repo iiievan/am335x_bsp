@@ -100,7 +100,7 @@ void UsbDeviceTask(void* param) {
 
     const tusb_rhport_init_t dev_init = {
         TUSB_ROLE_DEVICE,
-        TUSB_SPEED_HIGH,
+        (AM335X_USB0_HS_NEGOTIATION != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
     };
     if (!tusb_rhport_init(kUsb0Rhport, &dev_init)) {
         LOG_E(kTag, "TinyUSB tusb_rhport_init(USB0, DEVICE) failed");
@@ -165,9 +165,32 @@ void CdcConsoleTask(void* param) {
 
 void HeartbeatTask(void* param) {
     (void)param;
+    uint32_t last_irqs = 0;
+    uint32_t last_resets = 0;
+    uint32_t last_setups = 0;
+    uint32_t ticks = 0;
     for (;;) {
         Board::USR1.toggle();
         vTaskDelay(pdMS_TO_TICKS(500));
+        if (++ticks >= 4u) {
+            ticks = 0;
+            const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
+            if (!tud_mounted() &&
+                (s.irq_count != last_irqs || s.bus_resets != last_resets ||
+                 s.setup_packets != last_setups)) {
+                last_irqs = s.irq_count;
+                last_resets = s.bus_resets;
+                last_setups = s.setup_packets;
+                LOG_I(kTag,
+                      "USB0 DCD diag: %s addr=%u resets=%lu setups=%lu xfers=%lu IRQs=%lu",
+                      SpeedName(s.speed),
+                      unsigned(s.address),
+                      static_cast<unsigned long>(s.bus_resets),
+                      static_cast<unsigned long>(s.setup_packets),
+                      static_cast<unsigned long>(s.xfer_completed),
+                      static_cast<unsigned long>(s.irq_count));
+            }
+        }
     }
 }
 
