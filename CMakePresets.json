@@ -121,6 +121,24 @@
       "displayName": "USB0 CDC Console (Release)",
       "configurePreset": "release",
       "targets": ["am335x_usb0_cdc_console"]
+    },
+    {
+      "name": "usb0-msc-sd-debug",
+      "displayName": "USB0 MSC microSD (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_usb0_msc_sd"]
+    },
+    {
+      "name": "usb0-msc-sd-relwithdebinfo",
+      "displayName": "USB0 MSC microSD (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_usb0_msc_sd"]
+    },
+    {
+      "name": "usb0-msc-sd-release",
+      "displayName": "USB0 MSC microSD (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_usb0_msc_sd"]
     }
   ]
 }

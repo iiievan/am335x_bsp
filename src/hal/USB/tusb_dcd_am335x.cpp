@@ -313,7 +313,9 @@ void DrainDevRxPacket(uint8_t rhport,
 
     const uint16_t csr = ep.RXCSR.reg;
     if (csr & DevRxCsr::kSentStall) {
-        ep.RXCSR.reg = static_cast<uint16_t>(csr & ~DevRxCsr::kSentStall);
+        ep.RXCSR.reg = static_cast<uint16_t>(csr & ~(DevRxCsr::kSentStall | DevRxCsr::kOverrun));
+        DataSyncBarrier();
+        return;
     }
     if (!(csr & DevRxCsr::kPacketReady)) {
         return;
@@ -482,7 +484,9 @@ void ProcessDevTxIrq(uint8_t rhport, AM335x_MUSB_DEV_Type& core, uint8_t epn) no
 
     const uint16_t csr = ep.TXCSR.reg;
     if (csr & DevTxCsr::kSentStall) {
-        ep.TXCSR.reg = static_cast<uint16_t>(csr & ~DevTxCsr::kSentStall);
+        ep.TXCSR.reg = static_cast<uint16_t>(csr & ~(DevTxCsr::kSentStall | DevTxCsr::kUnderrun));
+        DataSyncBarrier();
+        return;
     }
     if (!slot.opened || !slot.active) {
         return;
@@ -959,16 +963,21 @@ void dcd_edpt_clear_stall(uint8_t rhport, uint8_t ep_addr) {
     }
 
     const IrqGuard guard;
+    auto& st = s_dev_ports[rhport];
     auto& ep = core.EP[epn - 1u];
     if (tu_edpt_dir(ep_addr) == TUSB_DIR_IN) {
-        uint16_t csr = ep.TXCSR.reg;
-        csr &= static_cast<uint16_t>(~(DevTxCsr::kSendStall | DevTxCsr::kSentStall));
-        csr |= DevTxCsr::kClearToggle;
+        const auto& slot = st.in_eps[epn - 1u];
+        uint16_t csr = DevTxCsr::kModeTx | DevTxCsr::kClearToggle;
+        if (slot.is_iso) {
+            csr |= DevTxCsr::kIso;
+        }
         ep.TXCSR.reg = csr;
     } else {
-        uint16_t csr = ep.RXCSR.reg;
-        csr &= static_cast<uint16_t>(~(DevRxCsr::kSendStall | DevRxCsr::kSentStall));
-        csr |= DevRxCsr::kClearToggle;
+        const auto& slot = st.out_eps[epn - 1u];
+        uint16_t csr = DevRxCsr::kClearToggle;
+        if (slot.is_iso) {
+            csr |= DevRxCsr::kIso;
+        }
         ep.RXCSR.reg = csr;
     }
     DataSyncBarrier();

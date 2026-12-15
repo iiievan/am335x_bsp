@@ -111,9 +111,12 @@
 * [ ] **USB HID Device (`CFG_TUD_HID=1`):**
   * Дескрипторы HID и Report Descriptor, реализация `tud_hid_get_report_cb` / `tud_hid_set_report_cb`.
   * Связка с FreeRTOS: отправка репортов хосту по событиям из очередей (например, проброс касаний с `MPI7002` на ПК или диагностический канал).
-* [ ] **USB MSC Device для записи `MLO` и `APP.BIN` на microSD (`CFG_TUD_MSC=1`):**
-  * Привязка SCSI-коллбэков TinyUSB (`tud_msc_inquiry_cb`, `tud_msc_test_unit_ready_cb`, `tud_msc_capacity_cb`, `tud_msc_read10_cb`, `tud_msc_write10_cb`, `tud_msc_start_stop_cb`) к готовому блочному драйверу `HAL::MMCSD::Card`.
-  * **Арбитраж доступа к microSD (критически важно):** исключить одновременную запись с ПК и из локального `FatFs` (мьютекс/владение томом FreeRTOS, автоматический `unmount` локальной ФС на время MSC-сессии, обязательный `flush` при `SYNC CACHE` / `EJECT`).
+* [x] **USB MSC Device для записи `MLO` и `APP.BIN` на microSD (`CFG_TUD_MSC=1`, `examples/usb0_msc_sd`):**
+  * Привязка SCSI-коллбэков TinyUSB (`INQUIRY`, `TEST_UNIT_READY`, `READ_CAPACITY_10`, `READ10`, `WRITE10`, `START_STOP_UNIT`, `SYNCHRONIZE_CACHE`) к `HAL::MMCSD::Card` (`MMC0`, `4-bit @ 25 МГц`, 4 КиБ буфер `CMD18`/`CMD25`).
+  * Проверено на железе в `Debug`, `RelWithDebInfo` и `Release` (самозагрузка `MLO` + `APP.BIN`, записанных по USB MSC, `err=0`).
+* [ ] **Арбитраж microSD + опционально eMMC (`MMC1`) / обновление прошивки:**
+  * Исключение одновременной записи с ПК и из локального `FatFs` (владение томом через мьютекс/команды CDC, `unmount` на время MSC-сессии).
+  * Поддержка `MMC1` (`eMMC` 4 ГБ) как второго `LUN` или загрузка/прошивка образа через `CDC + MSC`.
 * [ ] **Композитное USB-устройство (CDC + HID + MSC) на `USB0`:**
   * Объединение интерфейсов через IAD-дескрипторы TinyUSB, проверка бюджета аппаратных точек и 32 КиБ FIFO.
 * **Что взять из StarterWare:**
@@ -165,6 +168,6 @@
 | **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | **Готово** |
 | **2** | TinyUSB + свой **HCD** + Mouse/Touch | `USB1` (Host + FreeRTOS) | Свой HCD-адаптер, `examples/hdmi_mouse_tinyusb` (HID/Hub + HDMI UI) | **Готово** |
 | **3** | TinyUSB + свой **DCD** + CDC | `USB0` (Device + FreeRTOS) | Свой DCD-адаптер, `examples/usb0_cdc_console` (CDC ACM VCP) | **Готово** |
-| **4** | HID, MSC (microSD), Composite | `USB0` (TinyUSB Device) | Запись `MLO`/`APP.BIN` как на флешку + арбитраж SD | План |
+| **4** | MSC (microSD), CDC+MSC Composite | `USB0` (TinyUSB Device) | `examples/usb0_msc_sd` **готово**, далее `CDC + MSC` (и опционально `eMMC`) | **В работе** |
 | **5** | Хабы, MSC, Bluetooth, Wi-Fi | `USB1` (TinyUSB Host) | Полная хост-периферия, обновление с флешки, сеть | План |
 | **6** | `CPPI 4.1 DMA` (опционально) | `USBSS` (`IRQ 17`) | Разгрузка CPU и скорость Bulk для MSC / Wi-Fi | Опция |
