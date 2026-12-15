@@ -117,7 +117,7 @@
 * [ ] **Арбитраж microSD + опционально eMMC (`MMC1`) / обновление прошивки:**
   * Исключение одновременной записи с ПК и из локального `FatFs` (владение томом через мьютекс/команды CDC, `unmount` на время MSC-сессии).
   * Поддержка `MMC1` (`eMMC` 4 ГБ) как второго `LUN` или загрузка/прошивка образа через `CDC + MSC`.
-* [ ] **Композитное USB-устройство (CDC + HID + MSC) на `USB0`:**
+* [ ] **Композитное USB-устройство (`CDC + MSC`, `examples/usb0_cdc_msc`) на `USB0`:**
   * Объединение интерфейсов через IAD-дескрипторы TinyUSB, проверка бюджета аппаратных точек и 32 КиБ FIFO.
 * **Что взять из StarterWare:**
   * `usblib/device/usbdcomp.c` — ориентир по распределению аппаратных конечных точек и FIFO для составных устройств; сами классы CDC/HID/MSC целиком берёт на себя TinyUSB.
@@ -168,6 +168,6 @@
 | **1** | MUSB Core HAL + IRQ | `src/hal/USB/` (`IRQ 18/19`) | Общие PHY/Wrapper/FIFO (32 КиБ) и прерывания | **Готово** |
 | **2** | TinyUSB + свой **HCD** + Mouse/Touch | `USB1` (Host + FreeRTOS) | Свой HCD-адаптер, `examples/hdmi_mouse_tinyusb` (HID/Hub + HDMI UI) | **Готово** |
 | **3** | TinyUSB + свой **DCD** + CDC | `USB0` (Device + FreeRTOS) | Свой DCD-адаптер, `examples/usb0_cdc_console` (CDC ACM VCP) | **Готово** |
-| **4** | MSC (microSD), CDC+MSC Composite | `USB0` (TinyUSB Device) | `examples/usb0_msc_sd` **готово**, далее `CDC + MSC` (и опционально `eMMC`) | **В работе** |
+| **4** | MSC (microSD), CDC+MSC Composite | `USB0` (TinyUSB Device) | `usb0_msc_sd` **готово**, `usb0_cdc_msc` **на проверке**, далее опционально `eMMC` | **На проверке** |
 | **5** | Хабы, MSC, Bluetooth, Wi-Fi | `USB1` (TinyUSB Host) | Полная хост-периферия, обновление с флешки, сеть | План |
 | **6** | `CPPI 4.1 DMA` (опционально) | `USBSS` (`IRQ 17`) | Разгрузка CPU и скорость Bulk для MSC / Wi-Fi | Опция |

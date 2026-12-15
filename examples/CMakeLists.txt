@@ -76,6 +76,7 @@ add_subdirectory(hdmi_mouse_tinyusb)
 add_subdirectory(hdmi_touch)
 add_subdirectory(usb0_cdc_console)
 add_subdirectory(usb0_msc_sd)
+add_subdirectory(usb0_cdc_msc)
 add_subdirectory(usb1_device_info)
 
 # These examples use the RTT backend directly.
