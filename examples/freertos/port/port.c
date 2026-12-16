@@ -48,19 +48,16 @@ mode. */
 determined priority level.  Sometimes it is necessary to turn interrupt off in
 the CPU itself before modifying certain hardware registers. */
 static inline void cpu_irq_disable(void) {
-    __asm volatile("CPSID i \n DSB \n ISB");
+    __asm volatile("CPSID i \n DSB \n ISB" ::: "memory");
 }
 
 static inline void cpu_irq_enable(void) {
-    __asm volatile("CPSIE i \n DSB \n ISB");
+    __asm volatile("CPSIE i \n DSB \n ISB" ::: "memory");
 }
 
-/* Macro to unmask all interrupt priorities. */
+/* Update the AINTC threshold without changing the caller's CPU IRQ state. */
 static inline void portCLEAR_INTERRUPT_MASK(void) {
-    cpu_irq_disable();
-    IntPriorityThresholdSet(portUNMASK_VALUE);
-    __asm volatile("DSB \n ISB");
-    cpu_irq_enable();
+    vPortClearInterruptMask(portUNMASK_VALUE);
 }
 
 /* Let the user override the pre-loading of the initial LR with the address of
@@ -73,7 +70,7 @@ debugger. */
 #endif
 
 /* The space on the stack required to hold the FPU registers. */
-#define portFPU_REGISTER_WORDS ((8 * 2) + 1)  // D0-D7 + FPSCR
+#define portFPU_REGISTER_WORDS ((32 * 2) + 1)  // D0-D31 + FPSCR
 
 /*-----------------------------------------------------------*/
 
@@ -202,7 +199,7 @@ BaseType_t xPortStartScheduler(void) {
         /* Disable interrupts in CPU */
         cpu_irq_disable();
 
-        /* Start the timer that generates the tick ISR. */
+        /* Start the timer with CPSR.I still set. First RFE enables IRQ. */
         portCLEAR_INTERRUPT_MASK();
         configSETUP_TICK_INTERRUPT();
 
@@ -267,37 +264,32 @@ void vPortTaskUsesFPU(void) {
 /*-----------------------------------------------------------*/
 
 void vPortClearInterruptMask(uint32_t ulNewMaskValue) {
-    if (ulNewMaskValue == pdFALSE) {
-        if (ulPortInterruptNesting == 0) {
-            portCLEAR_INTERRUPT_MASK();
-        } else {
-            /* Внутри ISR (CPSR.I == 1): вернуть порог AINTC = 0xFF, не открывая CPSIE i раньше времени */
-            IntPriorityThresholdSet(portUNMASK_VALUE);
-            __asm volatile("DSB \n ISB");
-        }
+    uint32_t cpsr;
+    __asm volatile("MRS %0, CPSR" : "=r"(cpsr) :: "memory");
+    cpu_irq_disable();
+    IntPriorityThresholdSet(ulNewMaskValue);
+    __asm volatile("DSB \n ISB" ::: "memory");
+    if ((cpsr & portINTERRUPT_ENABLE_BIT) == 0UL) {
+        cpu_irq_enable();
     }
 }
 
-/*-----------------------------------------------------------*/
+/* Return the actual previous AINTC threshold (not a boolean).
+ * The FreeRTOS save/restore mask macros treat it as an opaque token.
+ */
 uint32_t ulPortSetInterruptMask(void) {
-    uint32_t ulReturn;
-    uint32_t current_threshold = IntPriorityThresholdGet();
-
-    if ((uint32_t)configMAX_API_CALL_INTERRUPT_PRIORITY == current_threshold) {
-        ulReturn = pdTRUE;
-    } else {
-        ulReturn = pdFALSE;
-        uint32_t cpsr;
-        __asm volatile("MRS %0, CPSR" : "=r"(cpsr));
-        cpu_irq_disable();
-        IntPriorityThresholdSet((uint32_t)(configMAX_API_CALL_INTERRUPT_PRIORITY));
-        __asm volatile("DSB \n ISB");
-        if ((cpsr & portINTERRUPT_ENABLE_BIT) == 0UL) {
-            cpu_irq_enable();
-        }
+    uint32_t cpsr;
+    __asm volatile("MRS %0, CPSR" : "=r"(cpsr) :: "memory");
+    cpu_irq_disable();
+    const uint32_t previous = IntPriorityThresholdGet();
+    IntPriorityThresholdSet((uint32_t)configMAX_API_CALL_INTERRUPT_PRIORITY);
+    __asm volatile("DSB \n ISB" ::: "memory");
+    if ((cpsr & portINTERRUPT_ENABLE_BIT) == 0UL) {
+        cpu_irq_enable();
     }
-    return ulReturn;
+    return previous;
 }
+
 /*-----------------------------------------------------------*/
 
 #if (configASSERT_DEFINED == 1)
@@ -307,22 +299,6 @@ void vPortValidateInterruptPriority(void) {
 }
 
 #endif /* configASSERT_DEFINED */
-
-extern void vApplicationIRQHandler(void);
-
-/*
- * If vApplicationFPUSafeIRQHandler is not provided by user,
- * this weak implementation will be used.
- * It simply calls vApplicationIRQHandler without FPU save/restore.
- */
-__attribute__((weak)) void vApplicationFPUSafeIRQHandler(void) {
-    /*
-     * In a production system, this should save FPU context,
-     * then call vApplicationIRQHandler, then restore FPU context.
-     * For now, just call the IRQ handler directly.
-     */
-    vApplicationIRQHandler();
-}
 
 /*
  * Stack overflow hook - required when configCHECK_FOR_STACK_OVERFLOW > 0

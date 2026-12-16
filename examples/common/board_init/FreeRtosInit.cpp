@@ -64,7 +64,12 @@ extern "C" void vApplicationIRQHandler(void) {
     using namespace REGS::DMTIMER;
     // Получить номер активного IRQ из INTC
     volatile uint32_t* sir_irq = (volatile uint32_t*)0x48200040;
-    uint32_t irq_num = *sir_irq & 0x7F;
+    const uint32_t sir = *sir_irq;
+    if (sir & 0xFFFFFF80u) {
+        // Spurious IRQ: no peripheral ISR to call. Assembly owns NEWIRQAGR.
+        return;
+    }
+    const uint32_t irq_num = sir & 0x7Fu;
 
     switch (irq_num) {
         case TINT1_1MS:

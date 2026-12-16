@@ -26,7 +26,7 @@
 #define INTC_NEWFIQAGR (1 << 1)
 
 /* Priority masking for AM335x INTC */
-/* INTC doesn't have hardware priorities, so we implement software masking */
+/* AINTC has 64 hardware priority levels (0 is highest). */
 #define INTC_PRIORITY_THRESHOLD_UNMASK 0xFF /* Disable threshold: all interrupts enabled */
 #define INTC_PRIORITY_THRESHOLD_MASK_ALL 0x00 /* Mask all priorities 0..63 */
 #define INTC_PRIORITY_THRESHOLD_MIN 0x00
@@ -37,9 +37,8 @@
  * Bits 0-7: Priority threshold
  * Bits 8-15: Reserved
  *
- * Writing a value N masks all interrupts with priority <= N
- * On AM335x, priority is determined by interrupt number
- * Lower number = higher priority (inverted from typical priority scheme)
+ * Writing a threshold N allows only priorities numerically smaller than N.
+ * 0xFF disables priority masking. Priority is programmed in ILR, not IRQ number.
  */
 
 /* Static inline functions for INTC operations */
@@ -61,9 +60,7 @@ static inline uint32_t IntCurrIrqPriorityGet(void) {
     uint32_t priority = *irq_priority_reg;
 
     /* Extract priority from IRQ priority register */
-    /* Bits 0-6: Active IRQ number */
-    /* Bits 7-9: Priority? Check TRM for exact format */
-    /* For AM335x, return the IRQ number as priority indicator */
+    /* Bits 0..6: current IRQ priority (not the IRQ number). */
     return (priority & 0x7F);
 }
 

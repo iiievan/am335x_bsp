@@ -50,12 +50,9 @@ struct DevEpSlot {
     uint16_t xferred = 0;
     uint16_t in_flight = 0;
     bool need_zlp = false;
-    // Last OUT packet has been copied, but RXPKTRDY is deliberately still set.
-    bool rx_consumed = false;
-    uint32_t rx_parked = 0;
-    uint32_t rx_released = 0;
+    // Count packets acknowledged after copying their contents.
+    uint32_t rx_acked = 0;
     uint32_t rx_overflows = 0;
-    uint32_t rx_unexpected_release = 0;
     // Per-EP diagnostics
     uint32_t rx_packets = 0;
     uint32_t rx_deferred_holds = 0;
@@ -385,7 +382,7 @@ enum class RxProgress : uint8_t { kPending, kComplete, kFailed };
 
 // Mask/unmask only this source in the wrapper (core INTRRXE stays enabled).
 // Clear an old IRQ only while RXPKTRDY still blocks further OUT traffic.
-void RearmParkedRxLocked(REGS::USB::AM335x_USB_WRAP_Type& wrap, uint8_t epn) noexcept {
+void RearmUnreadRxLocked(REGS::USB::AM335x_USB_WRAP_Type& wrap, uint8_t epn) noexcept {
     const uint32_t bit = WrapperIrq0::RxEp(epn);
     wrap.IRQSTAT0.reg = bit;
     wrap.IRQENABLESET0.reg = bit;
@@ -394,17 +391,18 @@ void RearmParkedRxLocked(REGS::USB::AM335x_USB_WRAP_Type& wrap, uint8_t epn) noe
 }
 
 void ReleaseDevRxPacketLocked(volatile REGS::USB::MUSB_EP_DEV_Type& ep,
-                              const DevEpSlot& slot) noexcept {
+                              DevEpSlot& slot) noexcept {
     // One explicit W0C acknowledgement per packet. Preserve configured ISO;
     // DMA and AUTOCLEAR remain disabled.
     ep.RXCSR.reg = slot.is_iso ? DevRxCsr::kIso : 0u;
     DataSyncBarrier();
+    ++slot.rx_acked;
 }
 
-// A non-ISO endpoint deliberately keeps the LAST packet's RXPKTRDY asserted
-// after copying its bytes. This is backpressure while the class consumes the
-// buffer (e.g. synchronous MMC0 programming). The next arm releases it.
-// Never read the parked packet twice, never flush normal acknowledged data.
+// Retain only an UNREAD packet when the class has not armed a buffer.
+// Once the packet is copied, clear RXPKTRDY even at transfer completion.
+// The next OUT can occupy the single-buffer FIFO; further OUTs get NAK.
+// Do not retain a consumed CBW while the device sends DATA IN or CSW.
 RxProgress DrainOneDevRxPacketLocked(uint8_t rhport,
                                      AM335x_MUSB_DEV_Type& core,
                                      uint8_t epn,
@@ -421,10 +419,6 @@ RxProgress DrainOneDevRxPacketLocked(uint8_t rhport,
         ep.RXCSR.reg = static_cast<uint16_t>(
             (csr | DevRxCsr::kPacketReady) & ~(DevRxCsr::kSentStall | DevRxCsr::kOverrun));
         DataSyncBarrier();
-        return RxProgress::kPending;
-    }
-    if (slot.rx_consumed) {
-        // A stale IRQ cannot become a second delivery of a consumed packet.
         return RxProgress::kPending;
     }
     if (!(csr & DevRxCsr::kPacketReady)) {
@@ -454,9 +448,9 @@ RxProgress DrainOneDevRxPacketLocked(uint8_t rhport,
         ++slot.rx_overflows;
         slot.active = false;
         out_len = 0u;
+        RearmUnreadRxLocked(wrap, epn);
         ep.RXCSR.reg = static_cast<uint16_t>(DevRxCsr::kFlushFifo | DevRxCsr::kSendStall |
                                              (slot.is_iso ? DevRxCsr::kIso : 0u));
-        wrap.IRQENABLESET0.reg = WrapperIrq0::RxEp(epn);
         DataSyncBarrier();
         PushTraceLocked(st, TinyUsbDevice::TraceKind::kRxError, epn, csr, count, slot.xferred,
                         slot.total_len);
@@ -468,7 +462,7 @@ RxProgress DrainOneDevRxPacketLocked(uint8_t rhport,
 
     if (from_task) {
         ++slot.rx_task_drains;
-        RearmParkedRxLocked(wrap, epn);
+        RearmUnreadRxLocked(wrap, epn);
     }
 
     ++slot.rx_packets;
@@ -486,16 +480,7 @@ RxProgress DrainOneDevRxPacketLocked(uint8_t rhport,
         slot.active = false;
         out_len = slot.xferred;
         InspectPossibleCbwLocked(st, slot, epn, out_len);
-        if (!slot.is_iso) {
-            slot.rx_consumed = true;
-            ++slot.rx_parked;
-            wrap.IRQENABLECLR0.reg = WrapperIrq0::RxEp(epn);
-            DataSyncBarrier();
-            PushTraceLocked(st, TinyUsbDevice::TraceKind::kRxPark, epn, ep.RXCSR.reg, count,
-                            slot.xferred, slot.total_len);
-        } else {
-            ReleaseDevRxPacketLocked(ep, slot);
-        }
+        ReleaseDevRxPacketLocked(ep, slot);
         PushTraceLocked(st, TinyUsbDevice::TraceKind::kDoneOut, epn, ep.RXCSR.reg, count,
                         slot.xferred, slot.total_len);
         return RxProgress::kComplete;
@@ -759,11 +744,8 @@ TinyUsbDevice::EpDebug TinyUsbDevice::GetEpDebug(PortId port, uint8_t epn) noexc
     out.out_total = out_slot.total_len;
     out.in_active = in_slot.active;
     out.out_active = out_slot.active;
-    out.rx_consumed = out_slot.rx_consumed;
-    out.rx_parked = out_slot.rx_parked;
-    out.rx_released = out_slot.rx_released;
+    out.rx_acked = out_slot.rx_acked;
     out.rx_overflows = out_slot.rx_overflows;
-    out.rx_unexpected_release = out_slot.rx_unexpected_release;
     out.rx_packets = out_slot.rx_packets;
     out.rx_deferred_holds = out_slot.rx_deferred_holds;
     out.rx_task_drains = out_slot.rx_task_drains;
@@ -809,8 +791,6 @@ const char* TinyUsbDevice::TraceKindName(TraceKind kind) noexcept {
         case TraceKind::kDoneOut: return "DONE_OUT";
         case TraceKind::kDoneIn: return "DONE_IN";
         case TraceKind::kCbw: return "CBW";
-        case TraceKind::kRxPark: return "RX_PARK";
-        case TraceKind::kRxRelease: return "RX_REL";
         case TraceKind::kRxError: return "RX_ERR";
         default: return "NONE";
     }
@@ -1197,35 +1177,16 @@ bool dcd_edpt_xfer(uint8_t rhport,
                 auto& ep = core.EP[epn - 1u];
                 PushTraceLocked(st, TinyUsbDevice::TraceKind::kArmOut, epn,
                                 ep.RXCSR.reg, ep.RXCOUNT.b.COUNT, 0u, total_bytes);
-                if (slot.rx_consumed) {
-                    slot.rx_consumed = false;
-                    if (ep.RXCSR.reg & DevRxCsr::kPacketReady) {
-                        // The packet belongs to the PREVIOUS transfer. It was
-                        // already copied. Free it only once, after arming.
-                        RearmParkedRxLocked(wrap, epn);
-                        ++slot.rx_released;
-                        ReleaseDevRxPacketLocked(ep, slot);
-                        PushTraceLocked(st, TinyUsbDevice::TraceKind::kRxRelease, epn,
-                                        ep.RXCSR.reg, 0u, 0u, total_bytes);
-                    } else {
-                        // Reset or unexpected hardware release. Do not W1C or
-                        // clear RXCSR here: a fresh packet could already be on its way.
-                        ++slot.rx_unexpected_release;
-                        wrap.IRQENABLESET0.reg = bit;
-                        DataSyncBarrier();
-                    }
-                } else {
-                    // Initial arm or a genuinely unread packet staged while idle.
-                    // Enable before checking RXPKTRDY to close the lost-edge window.
-                    wrap.IRQENABLESET0.reg = bit;
-                    DataSyncBarrier();
-                    if (ep.RXCSR.reg & DevRxCsr::kPacketReady) {
-                        const RxProgress progress =
-                            DrainOneDevRxPacketLocked(rhport, core, epn, true, emit_len);
-                        emit_xfer_done = progress != RxProgress::kPending;
-                        emit_result = progress == RxProgress::kFailed ? XFER_RESULT_FAILED
-                                                                      : XFER_RESULT_SUCCESS;
-                    }
+                // Enable before checking RXPKTRDY to close the lost-edge window.
+                // A pending packet here is always unread and belongs to this arm.
+                wrap.IRQENABLESET0.reg = bit;
+                DataSyncBarrier();
+                if (ep.RXCSR.reg & DevRxCsr::kPacketReady) {
+                    const RxProgress progress =
+                        DrainOneDevRxPacketLocked(rhport, core, epn, true, emit_len);
+                    emit_xfer_done = progress != RxProgress::kPending;
+                    emit_result = progress == RxProgress::kFailed ? XFER_RESULT_FAILED
+                                                                  : XFER_RESULT_SUCCESS;
                 }
             }
         }
@@ -1302,11 +1263,16 @@ void dcd_edpt_clear_stall(uint8_t rhport, uint8_t ep_addr) {
     auto& st = s_dev_ports[rhport];
     auto& ep = core.EP[epn - 1u];
     if (tu_edpt_dir(ep_addr) == TUSB_DIR_IN) {
-        const auto& slot = st.in_eps[epn - 1u];
+        auto& slot = st.in_eps[epn - 1u];
+        const uint16_t old_csr = ep.TXCSR.reg;
         uint16_t csr = DevTxCsr::kModeTx | DevTxCsr::kClearToggle;
         if (slot.is_iso) {
             csr |= DevTxCsr::kIso;
         }
+        if (old_csr & (DevTxCsr::kTxReady | DevTxCsr::kFifoNotEmpty)) {
+            csr |= DevTxCsr::kFlushFifo;
+        }
+        slot.active = false;
         ep.TXCSR.reg = csr;
     } else {
         auto& slot = st.out_eps[epn - 1u];
@@ -1322,7 +1288,6 @@ void dcd_edpt_clear_stall(uint8_t rhport, uint8_t ep_addr) {
             csr |= DevRxCsr::kFlushFifo;
         }
         slot.active = false;
-        slot.rx_consumed = false;
         ep.RXCSR.reg = csr;
         const uint32_t bit = WrapperIrq0::RxEp(epn);
         // Do not acknowledge the wrapper after releasing the FIFO: an OUT

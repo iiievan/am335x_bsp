@@ -513,10 +513,10 @@ void MonitorTask(void* param) {
                       static_cast<unsigned long>(s.xfer_completed),
                       static_cast<unsigned long>(g_write_calls),
                       static_cast<unsigned long>(g_max_write_ms));
-                LOG_I(kTag, "MSC RX: park=%lu release=%lu unexpected=%lu overflow=%lu",
-                      static_cast<unsigned long>(ep3.rx_parked),
-                      static_cast<unsigned long>(ep3.rx_released),
-                      static_cast<unsigned long>(ep3.rx_unexpected_release),
+                LOG_I(kTag, "MSC RX: packets=%lu acked=%lu held=%lu overflow=%lu",
+                      static_cast<unsigned long>(ep3.rx_packets),
+                      static_cast<unsigned long>(ep3.rx_acked),
+                      static_cast<unsigned long>(ep3.rx_deferred_holds),
                       static_cast<unsigned long>(ep3.rx_overflows));
             }
 
@@ -557,13 +557,13 @@ void MonitorTask(void* param) {
                           unsigned(ep3.out_xferred),
                           unsigned(ep3.out_total));
                     LOG_W(kTag,
-                          "EP3 RX: parked=%u park=%lu release=%lu unexpected=%lu overflow=%lu "
+                          "EP3 RX: ready=%u packets=%lu acked=%lu held=%lu overflow=%lu "
                           "frame=%u DEVCTL=%02X POWER=%02X DPBDIS=%04X RAW1=%08lX "
                           "DCDerr=%lu SD_busy=%u",
-                          unsigned(ep3.rx_consumed),
-                          static_cast<unsigned long>(ep3.rx_parked),
-                          static_cast<unsigned long>(ep3.rx_released),
-                          static_cast<unsigned long>(ep3.rx_unexpected_release),
+                          unsigned((ep3.rxcsr & HAL::USB::DevRxCsr::kPacketReady) != 0u),
+                          static_cast<unsigned long>(ep3.rx_packets),
+                          static_cast<unsigned long>(ep3.rx_acked),
+                          static_cast<unsigned long>(ep3.rx_deferred_holds),
                           static_cast<unsigned long>(ep3.rx_overflows),
                           unsigned(ep3.frame), unsigned(ep3.devctl), unsigned(ep3.power),
                           unsigned(ep3.rx_dpb_disable), static_cast<unsigned long>(ep3.irq_raw1),

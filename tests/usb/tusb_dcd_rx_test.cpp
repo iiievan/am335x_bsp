@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "hal/USB/FifoAllocator.hpp"
 #include "hal/USB/UsbIrq.hpp"
@@ -118,11 +119,11 @@ void Packet(uint16_t count, uint32_t pattern, bool dispatch = true) {
     }
 }
 
-void Open(uint16_t mps) {
+void Open(uint16_t mps, uint8_t address = kEp) {
     tusb_desc_endpoint_t desc{};
     desc.bLength = sizeof(desc);
     desc.bDescriptorType = TUSB_DESC_ENDPOINT;
-    desc.bEndpointAddress = kEp;
+    desc.bEndpointAddress = address;
     desc.bmAttributes.xfer = TUSB_XFER_BULK;
     desc.wMaxPacketSize = mps;
     assert(dcd_edpt_open(0, &desc));
@@ -148,9 +149,14 @@ void ExerciseBulk(uint16_t mps, uint16_t chunk, uint32_t bytes) {
     assert(chunk <= sizeof(data));
     for (uint32_t offset = 0; offset < bytes; offset += chunk) {
         const auto before = g_completions;
+        // Every second chunk starts with a packet that arrived before arm.
+        const bool staged = (offset / chunk) % 2u != 0u;
+        if (staged) {
+            Packet(mps, 0xA5B60000u ^ offset);
+        }
         Arm(data, chunk);
         assert(!(g_ep.RXCSR.reg & DevRxCsr::kPacketReady));
-        for (uint32_t pos = 0; pos < chunk; pos += mps) {
+        for (uint32_t pos = staged ? mps : 0u; pos < chunk; pos += mps) {
             const uint32_t pattern = 0xA5B60000u ^ (offset + pos);
             Packet(mps, pattern);
             Verify(data + pos, mps, pattern);
@@ -165,8 +171,8 @@ void ExerciseBulk(uint16_t mps, uint16_t chunk, uint32_t bytes) {
         }
         assert(g_completions == before + 1);
         assert(g_result == XFER_RESULT_SUCCESS && g_length == chunk && g_from_isr);
-        assert(Debug().rx_consumed && !Debug().out_active);
-        assert(g_ep.RXCSR.reg & DevRxCsr::kPacketReady);
+        assert(!Debug().out_active && Debug().rx_packets == Debug().rx_acked);
+        assert(!(g_ep.RXCSR.reg & DevRxCsr::kPacketReady));
         // Even a duplicate wrapper IRQ cannot deliver this packet again.
         Dispatch(WrapperIrq0::RxEp(kEp));
         assert(g_completions == before + 1);
@@ -180,7 +186,7 @@ extern "C" void dcd_event_handler(dcd_event_t const* event, bool in_isr) {
         if (!in_isr) {
             assert(HAL::INTC::s_irq_disabled == 0);
         }
-        assert(event->xfer_complete.ep_addr == kEp);
+        assert(event->xfer_complete.ep_addr == kEp || event->xfer_complete.ep_addr == (0x80u | kEp));
         ++g_completions;
         g_length = event->xfer_complete.len;
         g_result = event->xfer_complete.result;
@@ -202,8 +208,34 @@ int main() {
     assert(Debug().rx_deferred_holds == 1 && g_completions == 0);
     Arm(data, 31);
     assert(g_completions == 1 && !g_from_isr && g_length == 31);
-    assert(Debug().rx_consumed && Debug().rx_task_drains == 1);
+    assert(Debug().rx_packets == Debug().rx_acked && Debug().rx_task_drains == 1);
+    assert(!(g_ep.RXCSR.reg & DevRxCsr::kPacketReady));
     Verify(data, 31, 0x44444444u);
+
+    // BOT read direction: CBW OUT is acknowledged before DATA IN and CSW.
+    // The register mock does not model the host ACK; explicitly simulate it.
+    Open(64, 0x80u | kEp);
+    for (uint16_t length : {uint16_t(4096), uint16_t(512), uint16_t(8)}) {
+        Arm(data, 31);
+        Packet(31, 0x11111111u);
+        assert(!(g_ep.RXCSR.reg & DevRxCsr::kPacketReady));
+        for (uint16_t n : {length, uint16_t(13)}) {
+            const auto before = g_completions;
+            assert(dcd_edpt_xfer(0, 0x80u | kEp, data, n, false));
+            for (uint16_t pos = 0; pos < n; pos += 64u) {
+                assert(g_ep.TXCSR.reg & DevTxCsr::kTxReady);
+                assert(!(g_ep.RXCSR.reg & DevRxCsr::kPacketReady));
+                g_ep.TXCSR.reg = DevTxCsr::kModeTx;
+                Dispatch(WrapperIrq0::TxEp(kEp));
+            }
+            assert(g_completions == before + 1 && g_length == n);
+            assert(!Debug().in_active);
+        }
+    }
+    // An abandoned CSW must not complete following clear-halt.
+    assert(dcd_edpt_xfer(0, 0x80u | kEp, data, 13, false));
+    dcd_edpt_clear_stall(0, 0x80u | kEp);
+    assert(!Debug().in_active && (g_ep.TXCSR.reg & DevTxCsr::kFlushFifo));
 
     // Two different chunk sizes, then 8 MiB sustained traffic in FS.
     ExerciseBulk(64, 512, 65536);
@@ -217,8 +249,7 @@ int main() {
     Arm(nullptr, 0);
     Packet(0, 0);
     assert(g_result == XFER_RESULT_SUCCESS && g_length == 0);
-    assert(Debug().rx_parked == Debug().rx_released + 1);
-    assert(Debug().rx_unexpected_release == 0 && Debug().rx_overflows == 0);
+    assert(Debug().rx_packets == Debug().rx_acked && Debug().rx_overflows == 0);
 
     // Packet larger than the remaining transfer must not be accepted as success.
     memset(data, 0xAA, sizeof(data));
@@ -235,16 +266,18 @@ int main() {
     assert(g_result == XFER_RESULT_SUCCESS);
     Verify(data, 64, 0xFEEDBEEFu);
 
-    // Reset while RX is parked, including old IRQ bits from the same snapshot.
+    // Reset while an unread RX packet is staged, including old IRQ bits.
+    Packet(31, 0x12121212u);
+    assert(g_ep.RXCSR.reg & DevRxCsr::kPacketReady);
     const auto before = g_completions;
     g_fake_dev[0].POWER.b.HSMODE = 1;
     Dispatch(WrapperIrq0::RxEp(kEp), WrapperIrq1::kResetBabble);
     assert(g_bus_resets == 2 && g_completions == before);
-    assert(!Debug().rx_consumed && !Debug().out_active);
+    assert(!Debug().out_active && Debug().rx_acked == 0);
     Open(512);
     ExerciseBulk(512, 4096, 65536);
-    assert(Debug().rx_unexpected_release == 0 && Debug().rx_overflows == 0);
+    assert(Debug().rx_packets == Debug().rx_acked && Debug().rx_overflows == 0);
 
-    puts("DCD RX: FS 8 MiB + 64 KiB / HS 64 KiB, park/rearm, short/ZLP, overflow, reset: PASS");
+    puts("DCD RX: FS 8 MiB + 64 KiB / HS 64 KiB, BOT READ/CSW, unread/defer, short/ZLP, overflow, reset: PASS");
     return 0;
 }

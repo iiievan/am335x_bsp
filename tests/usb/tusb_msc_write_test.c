@@ -14,6 +14,7 @@ static uint8_t queued_ep;
 static bool halted_in;
 static bool halted_out;
 static uint32_t total_written;
+static uint32_t total_read;
 static uint32_t write_calls;
 
 bool usbd_open_edpt_pair(uint8_t rhport, uint8_t const* desc, uint8_t count,
@@ -93,13 +94,13 @@ void tud_msc_capacity_cb(uint8_t lun, uint32_t* count, uint16_t* size) {
 
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buf,
                           uint32_t size) {
-    (void)lun;
-    (void)lba;
-    (void)offset;
-    (void)buf;
-    (void)size;
-    assert(false);
-    return -1;
+    assert(lun == 0 && offset == 0 && size != 0 && size % kSector == 0);
+    assert(lba == kStartLba + total_read / kSector);
+    for (uint32_t i = 0; i < size; ++i) {
+        ((uint8_t*)buf)[i] = (uint8_t)((total_read + i) / kSector);
+    }
+    total_read += size;
+    return (int32_t)size;
 }
 
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t* buf,
@@ -129,15 +130,16 @@ static bool complete(xfer_result_t result, uint32_t len) {
     return mscd_xfer_cb(0, ep, result, len);
 }
 
-static void write_command(uint32_t tag, uint16_t blocks) {
+static void rw_command(uint32_t tag, uint16_t blocks, bool read) {
     assert(queued_ep == kOut && queued_len == sizeof(msc_cbw_t));
-    const uint32_t lba = kStartLba + total_written / kSector;
+    const uint32_t lba = kStartLba + (read ? total_read : total_written) / kSector;
     msc_cbw_t cbw = {0};
     cbw.signature = MSC_CBW_SIGNATURE;
     cbw.tag = tag;
     cbw.total_bytes = (uint32_t)blocks * kSector;
     cbw.cmd_len = 10;
-    cbw.command[0] = SCSI_CMD_WRITE_10;
+    cbw.dir = read ? 0x80u : 0u;
+    cbw.command[0] = read ? SCSI_CMD_READ_10 : SCSI_CMD_WRITE_10;
     cbw.command[2] = (uint8_t)(lba >> 24);
     cbw.command[3] = (uint8_t)(lba >> 16);
     cbw.command[4] = (uint8_t)(lba >> 8);
@@ -159,7 +161,7 @@ int main(void) {
 
     // 128 SCSI WRITE(10) commands of 128 sectors each: 8 MiB.
     for (uint32_t tag = 1; tag <= 128; ++tag) {
-        write_command(tag, 128);
+        rw_command(tag, 128, false);
         uint32_t left = 65536;
         while (left) {
             assert(queued_ep == kOut);
@@ -180,9 +182,54 @@ int main(void) {
     }
     assert(total_written == 8u * 1024u * 1024u);
 
+    // Read the same logical 8 MiB back through the real MSC class.
+    uint32_t received = 0;
+    for (uint32_t tag = 1001; tag <= 1128; ++tag) {
+        rw_command(tag, 128, true);
+        uint32_t left = 65536;
+        while (left) {
+            assert(queued_ep == kIn);
+            const uint16_t size = queued_len;
+            assert(size == (left < CFG_TUD_MSC_EP_BUFSIZE ? left : CFG_TUD_MSC_EP_BUFSIZE));
+            for (uint32_t i = 0; i < size; ++i) {
+                assert(queued_buf[i] == (uint8_t)((received + i) / kSector));
+            }
+            received += size;
+            assert(complete(XFER_RESULT_SUCCESS, size));
+            left -= size;
+        }
+        assert(queued_ep == kIn && queued_len == sizeof(msc_csw_t));
+        msc_csw_t csw;
+        memcpy(&csw, queued_buf, sizeof(csw));
+        assert(csw.signature == MSC_CSW_SIGNATURE && csw.tag == tag);
+        assert(csw.status == MSC_CSW_STATUS_PASSED && csw.data_residue == 0);
+        assert(complete(XFER_RESULT_SUCCESS, sizeof(csw)));
+    }
+    assert(total_read == received && total_read == total_written);
+
+    // The short READ CAPACITY response seen in the failing hardware trace.
+    msc_cbw_t capacity = {0};
+    capacity.signature = MSC_CBW_SIGNATURE;
+    capacity.tag = 2000;
+    capacity.total_bytes = 8;
+    capacity.dir = 0x80;
+    capacity.cmd_len = 10;
+    capacity.command[0] = SCSI_CMD_READ_CAPACITY_10;
+    assert(queued_ep == kOut && queued_len == sizeof(capacity));
+    memcpy(queued_buf, &capacity, sizeof(capacity));
+    assert(complete(XFER_RESULT_SUCCESS, sizeof(capacity)));
+    assert(queued_ep == kIn && queued_len == 8);
+    assert(complete(XFER_RESULT_SUCCESS, 8));
+    assert(queued_ep == kIn && queued_len == sizeof(msc_csw_t));
+    msc_csw_t capacity_csw;
+    memcpy(&capacity_csw, queued_buf, sizeof(capacity_csw));
+    assert(capacity_csw.signature == MSC_CSW_SIGNATURE && capacity_csw.tag == capacity.tag);
+    assert(capacity_csw.status == MSC_CSW_STATUS_PASSED && capacity_csw.data_residue == 0);
+    assert(complete(XFER_RESULT_SUCCESS, sizeof(capacity_csw)));
+
     // A failed DCD transfer with a non-zero partial length must not write the medium.
     const uint32_t calls_before = write_calls;
-    write_command(129, 128);
+    rw_command(129, 128, false);
     assert(!complete(XFER_RESULT_FAILED, 64));
     assert(write_calls == calls_before && halted_in && halted_out && queued_ep == 0);
     // CLEAR_FEATURE alone is not a BOT reset.
@@ -209,7 +256,7 @@ int main(void) {
     halted_out = false;
     assert(mscd_control_xfer_cb(0, CONTROL_STAGE_SETUP, &req));
     assert(queued_ep == kOut && queued_len == sizeof(msc_cbw_t));
-    printf("MSC BOT: 8 MiB, chunk=%u, writes=%lu, failure/reset: PASS\n",
+    printf("MSC BOT: WRITE/READ 8 MiB each, READ CAPACITY, chunk=%u, writes=%lu, failure/reset: PASS\n",
            (unsigned)CFG_TUD_MSC_EP_BUFSIZE, (unsigned long)write_calls);
     return 0;
 }

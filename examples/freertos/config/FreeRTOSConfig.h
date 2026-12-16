@@ -7,6 +7,8 @@
 #include <stdint.h>
 
 #define configUSE_PREEMPTION 1
+/* Cortex-A8 hard-float/NEON: compiler and libraries may use VFP in any task. */
+#define configUSE_TASK_FPU_SUPPORT 2
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION 0
 #define configUSE_TICKLESS_IDLE 0
 #define configCPU_CLOCK_HZ ((unsigned long)1000000000)
@@ -55,13 +57,13 @@
 #define configTIMER_TASK_STACK_DEPTH (configMINIMAL_STACK_SIZE * 2)
 
 /* AM335x INTC specific configuration */
-/* INTC doesn't have true priorities, so we define these for compatibility */
+/* AINTC implements 64 hardware priority levels (0 highest). */
 #define portUNMASK_VALUE 0xFF /* AM335x INTC_THRESHOLD=0xFF disables threshold (unmask all) */
 #define configKERNEL_INTERRUPT_PRIORITY 63
 #define configMAX_API_CALL_INTERRUPT_PRIORITY 0x00 /* AM335x INTC_THRESHOLD=0x00 masks 0..63 */
 #define configMAX_SYSCALL_INTERRUPT_PRIORITY configMAX_API_CALL_INTERRUPT_PRIORITY
 #define configMAX_IRQ_VECTORS 128
-#define configMAX_IRQ_PRIORITIES 128
+#define configMAX_IRQ_PRIORITIES 64
 
 /* Optional functions */
 #define INCLUDE_vTaskPrioritySet 1

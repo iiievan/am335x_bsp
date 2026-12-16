@@ -47,11 +47,8 @@ class TinyUsbDevice final {
         uint16_t out_total = 0;
         bool in_active = false;
         bool out_active = false;
-        bool rx_consumed = false;
-        uint32_t rx_parked = 0;
-        uint32_t rx_released = 0;
+        uint32_t rx_acked = 0;
         uint32_t rx_overflows = 0;
-        uint32_t rx_unexpected_release = 0;
         // MSC/Bulk flight-recorder counters for this endpoint
         uint32_t rx_packets = 0;
         uint32_t rx_deferred_holds = 0;
@@ -78,8 +75,6 @@ class TinyUsbDevice final {
         kDoneOut,
         kDoneIn,
         kCbw,
-        kRxPark,
-        kRxRelease,
         kRxError,
     };
 
