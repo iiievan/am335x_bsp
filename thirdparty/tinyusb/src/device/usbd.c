@@ -35,6 +35,10 @@
 #include "device/usbd.h"
 #include "device/usbd_pvt.h"
 
+#ifdef AM335X_DCD_CLOCK_CHECK
+extern void am335x_dcd_speed_ready(uint8_t rhport, uint8_t speed);
+#endif
+
 #if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
 #include "msc_trace.h"
 static inline bool am335x_trace_ep(uint8_t ep) { return ep == 0x01u || ep == 0x81u; }
@@ -741,6 +745,9 @@ void tud_task_ext(uint32_t timeout_ms, bool in_isr) {
         TU_LOG_USBD(": %s Speed\r\n", tu_str_speed[event.bus_reset.speed]);
         usbd_reset(event.rhport);
         _usbd_dev.speed = event.bus_reset.speed;
+#ifdef AM335X_DCD_CLOCK_CHECK
+        if (!in_isr) am335x_dcd_speed_ready(event.rhport, event.bus_reset.speed);
+#endif
         break;
 
       case DCD_EVENT_UNPLUGGED:

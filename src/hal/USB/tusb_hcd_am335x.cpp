@@ -7,6 +7,7 @@
 #include "hal/USB/FifoAllocator.hpp"
 #include "hal/USB/UsbIrq.hpp"
 #include "hal/USB/UsbSubsystem.hpp"
+#include "hal/USB/UsbClockCheck.hpp"
 #include "log/log.h"
 
 #if defined(__GNUC__)
@@ -802,16 +803,12 @@ tusb_speed_t hcd_port_speed_get(uint8_t rhport) {
     auto& core = UsbSubsystem::HostCore(ToPortId(rhport));
     MUSB_DEVCTL_reg_t devctl{};
     devctl.reg = core.DEVCTL.reg;
-    if (core.POWER.b.HSMODE) {
-        return TUSB_SPEED_HIGH;
-    }
-    if (devctl.b.LSDEV) {
-        return TUSB_SPEED_LOW;
-    }
-    if (devctl.b.FSDEV) {
-        return TUSB_SPEED_FULL;
-    }
-    return TUSB_SPEED_INVALID;
+    const auto speed = core.POWER.b.HSMODE ? TUSB_SPEED_HIGH
+                     : devctl.b.LSDEV ? TUSB_SPEED_LOW
+                     : devctl.b.FSDEV ? TUSB_SPEED_FULL : TUSB_SPEED_INVALID;
+    // Called by the TinyUSB host enumeration task after root port reset.
+    HAL::USB::ClockCheck::OnSpeed(ToPortId(rhport), ToHalSpeed(speed));
+    return speed;
 }
 
 void hcd_device_close(uint8_t rhport, uint8_t dev_addr) {

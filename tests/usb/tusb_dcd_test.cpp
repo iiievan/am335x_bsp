@@ -1,4 +1,6 @@
 #include <cassert>
+#include <cstdarg>
+#include "hal/USB/UsbClockCheck.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -25,7 +27,17 @@ static uint32_t g_fake_ms = 0;
 
 extern "C" {
 uint32_t tusb_time_millis_api(void) { return g_fake_ms; }
-void log_print_format(log_level_t, const char*, const char*, ...) {}
+static unsigned clock_logs = 0;
+static char last_clock[256];
+void log_print_format(log_level_t, const char* tag, const char* fmt, ...) {
+    if (std::strcmp(tag, "usb_clk") != 0) return;
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(last_clock, sizeof(last_clock), fmt, args);
+    va_end(args);
+    ++clock_logs;
+    std::puts(last_clock);
+}
 }
 
 namespace HAL::INTC {
@@ -82,6 +94,48 @@ REGS::INTC::e_INT_ID UsbSubsystem::IrqId(PortId port) noexcept {
 int main() {
     using namespace HAL::USB;
 
+#ifdef AM335X_USB_CLOCK_TEST
+    using namespace REGS::PRCM;
+    using namespace REGS::CONTROL_MODULE;
+    static AM335x_CM_WKUP_Type w{};
+    static AM335x_CTRL_MODULE_Type ctrl{};
+    AM335x_CM_WKUP = &w;
+    AM335x_CONTROL_MODULE = &ctrl;
+    const_cast<control_status_reg_t&>(ctrl.control_status).b.sysboot1 = 1;
+    const_cast<IDLEST_DPLL_CORE_reg_t&>(w.IDLEST_DPLL_CORE).reg = 1;
+    const_cast<IDLEST_DPLL_PER_reg_t&>(w.IDLEST_DPLL_PER).reg = 1;
+    w.CLKDCOLDO_DPLL_PER.reg = 0x300;
+    w.DIV_M4_DPLL_CORE.reg = 0x200 | 16;
+    w.DIV_M5_DPLL_CORE.reg = 8;
+    w.DIV_M6_DPLL_CORE.reg = 4;
+    w.CLKSEL_DPLL_CORE.reg = (500u << 8) | 23;
+    w.CLKSEL_DPLL_PERIPH.reg = 0x0003C017;
+    auto old = ClockCheck::Evaluate(ClockCheck::Read());
+    assert(!old.core_ok && !old.per_ok && old.l3s == 31250 && old.phy == 960000);
+    ClockCheck::OnSpeed(PortId::kUsb0, Speed::kFull);
+    assert(clock_logs == 4 && std::strstr(last_clock, "SD_DIV=4"));
+    w.DIV_M4_DPLL_CORE.reg = 0x200 | 10;
+    w.CLKSEL_DPLL_CORE.reg = 0x0003E817;
+    w.CLKSEL_DPLL_PERIPH.reg = 0x0403C017;
+    auto good = ClockCheck::Read();
+    assert(ClockCheck::Evaluate(good).ok());
+    auto bad = good;
+    bad.m4 = 0;
+    assert(!ClockCheck::Evaluate(bad).ok() && ClockCheck::Evaluate(bad).l3s == 0);
+    bad = good; bad.m5 = 9;
+    assert(!ClockCheck::Evaluate(bad).ok() && ClockCheck::Evaluate(bad).l3s == 100000);
+    bad = good; bad.phy_enabled = false;
+    assert(!ClockCheck::Evaluate(bad).per_ok);
+    bad = good; bad.core_lock = false;
+    assert(!ClockCheck::Evaluate(bad).core_ok);
+    bad = good; bad.per_m = 950;
+    assert(!ClockCheck::Evaluate(bad).per_ok);
+    ClockCheck::OnSpeed(PortId::kUsb1, Speed::kLow);
+    assert(std::strstr(last_clock, "USB1 low-speed OK"));
+    ClockCheck::OnSpeed(PortId::kUsb0, Speed::kFull);
+    assert(std::strstr(last_clock, "USB0 full-speed OK"));
+    clock_logs = 0;
+#endif
     const tusb_rhport_init_t init = {TUSB_ROLE_DEVICE, TUSB_SPEED_HIGH};
     assert(tusb_rhport_init(0u, &init));
     assert(HAL::INTC::s_unmasked[static_cast<size_t>(REGS::INTC::USB0)]);
@@ -96,7 +150,11 @@ int main() {
     wrap0.IRQSTAT1.reg = WrapperIrq1::kResetBabble;
     UsbIrq::Dispatch(PortId::kUsb0);
     wrap0.IRQSTAT1.reg = 0;
+    assert(clock_logs == 0);  // IRQ enqueues the event only.
     tud_task_ext(0u, false);
+#ifdef AM335X_USB_CLOCK_TEST
+    assert(clock_logs == 1 && std::strstr(last_clock, "USB0 high-speed OK"));
+#endif
     auto stats = TinyUsbDevice::GetStats(PortId::kUsb0);
     assert(stats.bus_resets == 1u);
     assert(stats.speed == Speed::kHigh);

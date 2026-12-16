@@ -7,6 +7,7 @@
 #include "hal/USB/FifoAllocator.hpp"
 #include "hal/USB/UsbIrq.hpp"
 #include "hal/USB/UsbSubsystem.hpp"
+#include "hal/USB/UsbClockCheck.hpp"
 #include "log/log.h"
 
 #if defined(__GNUC__)
@@ -817,6 +818,15 @@ const char* TinyUsbDevice::TraceKindName(TraceKind kind) noexcept {
 // =============================================================================
 
 extern "C" {
+
+// Invoked from the TinyUSB event consumer, never the DCD IRQ handler.
+void am335x_dcd_speed_ready(uint8_t rhport, uint8_t speed) {
+    if (!IsValidRhport(rhport)) return;
+    using HAL::USB::Speed;
+    const Speed negotiated = speed == TUSB_SPEED_HIGH ? Speed::kHigh
+                           : speed == TUSB_SPEED_FULL ? Speed::kFull : Speed::kUnknown;
+    HAL::USB::ClockCheck::OnSpeed(ToPortId(rhport), negotiated);
+}
 
 bool dcd_init(uint8_t rhport, const tusb_rhport_init_t* rh_init) {
     if (!IsValidRhport(rhport)) {

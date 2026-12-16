@@ -32,6 +32,7 @@ function(am335x_use_tinyusb target)
     endif()
 
     if(TUSB_DEVICE)
+        target_compile_definitions(${target} PRIVATE AM335X_DCD_CLOCK_CHECK=1)
         list(APPEND tusb_sources
             "${tusb_src_dir}/device/usbd.c"
             "${PROJECT_SOURCE_DIR}/src/hal/USB/tusb_dcd_am335x.cpp"

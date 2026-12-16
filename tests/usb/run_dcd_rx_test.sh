@@ -21,7 +21,8 @@ for size in 512 4096; do
     "$build/msc_write_test"
 done
 # Existing control/CDC regression test with the real TinyUSB core.
-common=(-DCFG_TUSB_OS=OPT_OS_NONE -DLOG_COMPILED_LEVEL=3
+common=(-DCFG_TUSB_OS=OPT_OS_NONE -DLOG_COMPILED_LEVEL=4
+    -DAM335X_DCD_CLOCK_CHECK=1 -DAM335X_USB_CLOCK_TEST=1
     -Isrc -Iexamples/usb0_cdc_console/src -Ithirdparty/tinyusb/src)
 objects=()
 for source in thirdparty/tinyusb/src/tusb.c \

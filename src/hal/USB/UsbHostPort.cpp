@@ -1,5 +1,6 @@
 #include "hal/USB/UsbHostPort.hpp"
 
+#include "hal/USB/UsbClockCheck.hpp"
 #include "log/log.h"
 
 namespace HAL::USB {
@@ -660,6 +661,7 @@ UsbHostPort::ConnectOutcome UsbHostPort::ResetBus(StartupTrace& trace) noexcept 
         return ConnectOutcome::kFailed;
     }
 
+    ClockCheck::OnSpeed(port_, speed_);
     if (!ep0_.ConfigureHostEp0(speed_, 0)) {
         LogPortFailure("EP0 configuration failed");
         return ConnectOutcome::kFailed;
