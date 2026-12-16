@@ -37,11 +37,13 @@ int main() {
 #if AM335X_BOOT_LOG_UART
     if (!uart_log.registered())
         LOG_E("LOG_TEST", "UART sink registration failed");
+#if !AM335X_BOOT_FROM_SD || AM335X_SD_BOOT_TRACE
     else {
         LOG_I("LOG_TEST", "Outputs RTT=%u UART=1; record 1/2", unsigned(AM335X_BOOT_LOG_RTT));
         delay_ms(10u);
         LOG_I("LOG_TEST", "Outputs RTT=%u UART=1; record 2/2", unsigned(AM335X_BOOT_LOG_RTT));
     }
+#endif
 #endif
 
 #if AM335X_BOOT_FROM_SD

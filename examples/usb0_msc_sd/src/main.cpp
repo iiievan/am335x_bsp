@@ -143,9 +143,6 @@ void UsbDeviceTask(void* param) {
         vTaskDelete(nullptr);
         return;
     }
-    LOG_I(kTag, "TinyUSB MSC task running on USB0 (IRQ 18, EP buf=%uB)",
-          unsigned(CFG_TUD_MSC_EP_BUFSIZE));
-
     for (;;) {
         tud_task();
     }
@@ -153,34 +150,38 @@ void UsbDeviceTask(void* param) {
 
 void MonitorTask(void* param) {
     (void)param;
+    uint32_t last_resets = 0;
+    uint32_t last_disconnects = 0;
+#if AM335X_MSC_TRACE
     uint32_t last_reads = 0;
     uint32_t last_writes = 0;
     uint32_t last_errs = 0;
-    uint32_t last_resets = 0;
     uint32_t ticks = 0;
+#endif
 
     for (;;) {
         Board::USR1.toggle();
         vTaskDelay(pdMS_TO_TICKS(500));
+        const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
+        if (s.bus_resets != last_resets || s.bus_disconnects != last_disconnects) {
+            // The first reset is expected. Keep subsequent resets visible even
+            // without the recorder, including a reconnect between monitor polls.
+            if (s.bus_resets > 1u || s.bus_disconnects != last_disconnects) {
+                LOG_I(kTag, "USB0 resets=%lu disconnects=%lu setups=%lu",
+                      static_cast<unsigned long>(s.bus_resets),
+                      static_cast<unsigned long>(s.bus_disconnects),
+                      static_cast<unsigned long>(s.setup_packets));
+            }
+            last_resets = s.bus_resets;
+            last_disconnects = s.bus_disconnects;
+        }
+#if AM335X_MSC_TRACE
         am335x_msc_trace_monitor();
         if (++ticks >= 4u) {
             ticks = 0;
             const uint32_t r = g_read_blocks;
             const uint32_t w = g_write_blocks;
             const uint32_t e = g_io_errors;
-            const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
-            if (s.bus_resets != last_resets) {
-                last_resets = s.bus_resets;
-                LOG_I(kTag,
-                      "USB0 reset=%lu disconnect=%lu (%s addr=%u setups=%lu irqs=%lu xfers=%lu)",
-                      static_cast<unsigned long>(s.bus_resets),
-                      static_cast<unsigned long>(s.bus_disconnects),
-                      SpeedName(s.speed),
-                      unsigned(s.address),
-                      static_cast<unsigned long>(s.setup_packets),
-                      static_cast<unsigned long>(s.irq_count),
-                      static_cast<unsigned long>(s.xfer_completed));
-            }
             if (r != last_reads || w != last_writes || e != last_errs) {
                 last_reads = r;
                 last_writes = w;
@@ -194,6 +195,7 @@ void MonitorTask(void* param) {
                       static_cast<unsigned long>(s.xfer_completed));
             }
         }
+#endif
     }
 }
 
@@ -425,9 +427,9 @@ int main() {
         for (;;) {}
     }
 
-    LOG_I(kTag, "AM335x FreeRTOS + TinyUSB 0.21.0 Device (USB0 microSD Mass Storage)");
-    LOG_I(kTag, "MSC-only trace=%u buf=%u (EP01/81)", unsigned(AM335X_MSC_TRACE),
-          unsigned(CFG_TUD_MSC_EP_BUFSIZE));
+    LOG_I(kTag, "USB0 MSC microSD: HS allowed=%u buf=%u trace=%u",
+          unsigned(AM335X_USB0_HS_NEGOTIATION), unsigned(CFG_TUD_MSC_EP_BUFSIZE),
+          unsigned(AM335X_MSC_TRACE));
 
     if (!App::Logging::prepare_scheduler()) {
         LOG_E(kTag, "Logging mutex allocation failed");

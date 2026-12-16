@@ -1,8 +1,7 @@
 # USB0 Mass Storage (`microSD` на `MMC0`, FreeRTOS + TinyUSB `0.21.0`) на BeagleBone Black Rev C
 
 Пример **USB Mass Storage Class (Bulk-Only Transport)** на порту **USB0** (`mini-B`, `AINTC IRQ 18`)
-поверх **FreeRTOS**, вендорного стека **TinyUSB `0.21.0`** (`thirdparty/tinyusb/src`, без правок
-апстрима), собственного C++ адаптера **DCD** (`src/hal/USB/tusb_dcd_am335x.{hpp,cpp}`) и блочного
+поверх **FreeRTOS**, вендорного стека **TinyUSB `0.21.0`** (`thirdparty/tinyusb/src`, с локальными изменениями MSC и USBD), собственного C++ адаптера **DCD** (`src/hal/USB/tusb_dcd_am335x.{hpp,cpp}`) и блочного
 драйвера microSD **`HAL::MMCSD::Card`** (`MMC0`) при полностью включённых `MMU`, `I-Cache`,
 `D-Cache` и `Branch Prediction`.
 
@@ -18,11 +17,11 @@
 | Задача | Приоритет | Стек (слов) | Ответственность |
 |---|---:|---:|---|
 | `UsbMsc` | `3` | `4096` | Инициализация `MMC0` и `HAL::MMCSD::Card` (`4-bit @ 25 МГц` с автоматическим откатом на `1-bit @ 12 МГц`), запуск `tusb_rhport_init(0, &dev_init)` на `USB0` (`IRQ 18`) и цикл `tud_task()` с обработкой SCSI-коллбэков (`READ10`, `WRITE10`, `INQUIRY`, `TEST_UNIT_READY`, `READ_CAPACITY_10`, `START_STOP_UNIT`, `SYNCHRONIZE_CACHE(10)`) |
-| `Monitor` | `1` | `1024` | Индикация жизни планировщика FreeRTOS (мигание `USR1` каждые `500` мс) и вывод статистики блочного обмена (`rd`, `wr`, `err`, `IRQs`, `xfers`) при изменении счётчиков; `USR0` переключается при каждом обмене с картой |
+| `Monitor` | `1` | `1024` | Индикация жизни планировщика FreeRTOS (мигание `USR1` каждые `500` мс) и контроль сбросов USB. Периодическая статистика включается флагом трассировки. `USR0` переключается при каждом обмене с картой |
 
 ---
 
-## Проверенная связка на стенде
+## Ранее проверенная конфигурация Full-Speed
 
 | Компонент | Что использовалось при проверке |
 |---|---|
@@ -69,7 +68,7 @@ cmake --preset relwithdebinfo
 cmake --build --preset usb0-msc-sd-relwithdebinfo
 
 # Release (-Os -g0, только UART0 без SEGGER_RTT, образ MLO + APP.BIN для microSD)
-cmake --preset release
+cmake --preset release -DAM335X_USB0_HS_NEGOTIATION=ON -DAM335X_USB0_MSC_TRACE=OFF -DAM335X_SD_BOOT_TRACE=OFF
 cmake --build --preset usb0-msc-sd-release
 ```
 
@@ -79,7 +78,7 @@ cmake --build --preset usb0-msc-sd-release
 |---|:---:|:---:|:---:|---|
 | **Debug** | Вкл | Вкл | `1` *(ошибки/предупреждения TinyUSB)* | `examples/usb0_msc_sd/ozone/am335x_usb0_msc_sd.jdebug` |
 | **RelWithDebInfo** | Вкл | Вкл | `0` *(выключен)* | `examples/usb0_msc_sd/ozone/am335x_usb0_msc_sd_relwithdebinfo.jdebug` |
-| **Release** *(microSD)* | Выкл | Вкл | `0` *(выключен)* | `MLO` + `APP.BIN` (`80 108` байт) |
+| **Release** *(microSD)* | Выкл | Вкл | `0` *(выключен)* | `MLO` + `APP.BIN` |
 
 ### Пошаговый запуск и безопасная работа с томом
 
@@ -92,136 +91,74 @@ cmake --build --preset usb0-msc-sd-release
 
 ---
 
-## Проверенные логи с железа
+## Результат проверки USB0 на 16 декабря 2026 года
 
-### `Release` (самозагрузка `MLO` + `APP.BIN` с microSD, записанных через USB MSC; лог на `UART0`)
+В журнале `USB0_bulk_write_HS.txt` два подключения на High-Speed (адреса 45 и 46).
+В первом сеансе хост извлёк носитель на 170,167 с. Затем зарегистрированы
+suspend, отключение и новое подключение на 181,167 с. Дамп BUS_RESET имеет
+`active=0`. Перед сбросом устройство ожидало следующий CBW. Признаков обрыва
+WRITE10 в этом месте нет.
 
-```text
-bootloader started...
-UART0 initialized...
-[    0.045]:    [I][brd_ini]:   DDR initialization successful!
-[    0.051]:    [I][main]:      Board initialization succeeded
-[    0.057]:    [I][LOG_TEST]:  Outputs RTT=0 UART=1; record 1/2
-[    0.073]:    [I][LOG_TEST]:  Outputs RTT=0 UART=1; record 2/2
-[    0.079]:    [I][sd_boot]:   Mounting microSD on MMC0
-[    0.092]:    [I][sd_disk]:   card: SD 2.0 standard capacity 'SD16G', 3903488 blocks (1906 MiB), 1-bit bus, clock limit 12000000 Hz
-[    0.104]:    [I][sd_disk]:   read begin: LBA 0, blocks 1
-[    0.110]:    [I][sd_disk]:   read OK: LBA 0
-[    0.114]:    [I][sd_disk]:   read begin: LBA 2048, blocks 1
-[    0.121]:    [I][sd_disk]:   read OK: LBA 2048
-[    0.125]:    [I][sd_boot]:   FAT mounted; opening 0:/APP.BIN
-[    0.131]:    [I][sd_disk]:   read begin: LBA 10240, blocks 1
-[    0.137]:    [I][sd_disk]:   read OK: LBA 10240
-[    0.142]:    [I][sd_disk]:   read begin: LBA 10252, blocks 1
-[    0.149]:    [I][sd_disk]:   read OK: LBA 10252
-[    0.153]:    [I][sd_boot]:   Loading APP.BIN: 80108 bytes to 0x80000000
-[    0.494]:    [I][sd_boot]:   APP.BIN CRC OK; starting application at 0x80000000
-[    0.000]:    [I][brd_ini]:   Logging ready: RTT=0 UART=1
-[    0.000]:    [I][usb0_msc]:  AM335x FreeRTOS + TinyUSB 0.21.0 Device (USB0 microSD Mass Storage)
-[    0.005]:    [I][usb0_msc]:  microSD ready: SD 2.0 SDSC 'SD16G', 3903488 blocks (1906 MiB), 4-bit @ 25 MHz, mode=READ/WRITE
-[    0.018]:    [I][tusb_dcd]:  USB0 TinyUSB DCD started (USBSS=4EA2080D WRAP=4EA20800 MODE=180 HS=0)
-[    0.026]:    [I][usb0_msc]:  TinyUSB MSC task running on USB0 (IRQ 18, EP buf=4096B)
-[    0.651]:    [I][usb0_msc]:  USB0 MSC mounted (full-speed, addr=61, IRQs=46, FIFO=192B)
-[    2.034]:    [I][usb0_msc]:  MSC stats: rd=1212 blks wr=0 blks err=0 (IRQs=10058 xfers=501)
-[    4.042]:    [I][usb0_msc]:  MSC stats: rd=1218 blks wr=0 blks err=0 (IRQs=10122 xfers=523)
-[   18.050]:    [I][usb0_msc]:  MSC stats: rd=1508 blks wr=0 blks err=0 (IRQs=12734 xfers=869)
-```
+При последнем извлечении на 1318,090 с счётчики за оба сеанса составили
+2 710 764 записанных и 27 357 прочитанных секторов по 512 байт, err=0.
+Это объём блочных операций. Для проверки содержимого файлов нужны контрольные
+суммы исходных и прочитанных данных. Результат длительного прогона FS в этот
+лог не входит.
 
-### `RelWithDebInfo` (JTAG / SEGGER RTT + UART0, повторная проверка после удаления файлов в `Release`)
+### Что изменилось после версии до emmc_probe
 
-```text
-[    0.000]: [I][brd_ini]: === AM335x FreeRTOS application starting ===
-[    0.000]: [I][MMU]: === InitMem: MMU & Cache initialization ===
-[    0.000]: [I][MMU]: Initializing MMU page tables...
-[    0.000]: [I][MMU]: Mapping DDR: 0x80000000 - 0x88000000
-[    0.000]: [I][MMU]: Mapping OCMC: 0x40300000 - 0x40400000
-[    0.000]: [I][MMU]: Mapping Device: 0x44000000 - 0x80000000
-[    0.000]: [I][MMU]: MMU page tables initialized
-[    0.000]: [I][MMU]: Enabling MMU...
-[    0.000]: [I][MMU]: MMU enabled
-[    0.000]: [I][PERF]: Cortex-A8 PMU Hardware initialized
-[    0.000]: [I][MMU]: === InitMem complete ===
-[    0.000]: [I][MMU]: MMU: ON, I-Cache: ON, D-Cache: ON, Branch Pred: ON
-[    0.000]: [I][brd_ini]: Logging ready: RTT=1 UART=1
-[    0.000]: [I][usb0_msc]: AM335x FreeRTOS + TinyUSB 0.21.0 Device (USB0 microSD Mass Storage)
-[    0.270]: [I][usb0_msc]: microSD ready: SD 2.0 SDSC 'SD16G', 3903488 blocks (1906 MiB), 4-bit @ 25 MHz, mode=READ/WRITE
-[    0.283]: [I][tusb_dcd]: USB0 TinyUSB DCD started (USBSS=4EA2080D WRAP=4EA20800 MODE=180 HS=0)
-[    0.291]: [I][usb0_msc]: TinyUSB MSC task running on USB0 (IRQ 18, EP buf=4096B)
-[    0.864]: [I][usb0_msc]: USB0 MSC mounted (full-speed, addr=63, IRQs=47, FIFO=192B)
-[    2.299]: [I][usb0_msc]: MSC stats: rd=1217 blks wr=0 blks err=0 (IRQs=10122 xfers=526)
-[    4.307]: [I][usb0_msc]: MSC stats: rd=1223 blks wr=0 blks err=0 (IRQs=10186 xfers=548)
-```
+| Параметр при OSC0 = 24 МГц | Раньше | Рабочая версия |
+|---|---:|---:|
+| CORE M / N | 500 / 23 | 1000 / 23 |
+| M4 / M5 / M6, десятичные | 16 / 8 / 4 | 10 / 8 / 4 |
+| Расчётный CLKOUTX2, МГц | 1000 | 2000 |
+| M4 → L3F, МГц | 62,5 | 200 |
+| L3S для USB, МГц | 31,25 | 100 |
+| PER M / N / M2 | 960 / 23 / 5 | 960 / 23 / 5 |
+| PER DPLL_SD_DIV | 0 | 4 |
 
-## 2026-12-16 — separate MSC-only bulk diagnosis
+В `examples/common/board_init/DdrClocks.hpp` исходное значение M4 было
+`0x10` (16). Для расчёта L3S использовано `24 × 2 × M / (N + 1) / M4 / 2`.
+Рабочий лог подтверждает CORE=0003E817, M4=10, PER=0403C017.
+Основная гипотеза — восстановление штатного тактирования межсоединения USB
+и параметров PER DPLL. Частота PER по M/N осталась 960 МГц.
+Проверка CLKDCOLDO в UsbSubsystem существовала в обеих версиях.
+Фазовая синхронизация двух PLL по журналу не измерялась.
+См. [TI AM335x TRM SPRUH73Q](https://www.ti.com/lit/ug/spruh73q/spruh73q.pdf),
+глава 8, Core PLL, Peripheral PLL, L3S_CLK и поле DPLL_SD_DIV.
 
-The same write stall occurs with CDC+MSC (EP03/83) and with this MSC-only
-example (EP01/81), even after the independent Cortex-A8 context overlay.
-USB Reset and re-enumeration recur about every 20–22 s. MMCSD reports no
-errors; successful storage operations and the RTOS monitor keep progressing
-between resets. CDC, eMMC and the FreeRTOS port are not changed here.
+Другие изменения, которые могли повлиять на результат:
 
-Build the target `am335x_usb0_msc_sd` in Release. Initially preserve Full-Speed,
-the 4096-byte MSC buffer, single buffering, PIO, and 4-bit SD at 25 MHz.
-This is a diagnostic overlay, not a protocol fix.
+- FreeRtosInit запускает CORE/PER, настраивает TPS65217 по I²C и затем запускает MPU PLL.
+  Успешный лог показывает DCDC2 1325 мВ и лимит IUSB 1800 мА. Это настройка
+  лимита, фактический ток платы в логе не измерялся.
+- UsbSubsystem отключает Charger Detection и снимает принудительные воздействия на DP/DM.
+- FifoAllocator выравнивает FIFO по размеру. На HS у EP01 и EP81 смещения
+  0x0200 и 0x0400. Выделено 1088 байт с EP0, промежуток выравнивания в это число не входит.
+- DCD сохраняет непрочитанный OUT до постановки буфера, подтверждает пакет после
+  копирования, обрабатывает CLEAR_HALT и передаёт события задачи за пределами IrqGuard.
+  При ошибке передачи класс MSC блокирует запись повреждённой порции и требует BOT Reset Recovery.
+- Порт FreeRTOS сохраняет D0–D31 и FPSCR, восстанавливает состояние IRQ.
+  Добавлены драйверные функции MMC/eMMC и отдельный пример emmc_probe.
+  В проверенном MSC накопителем оставалась microSD на MMC0.
 
-- `AM335X_USB0_MSC_TRACE=ON` (default): record metadata only.
-- `AM335X_USB0_MSC_BUFFER_SIZE=4096` (baseline). Use 512 only in a subsequent
-  separate experiment if needed; allowed sizes 512, 1024, 2048, 4096, 8192, 16384.
-- `AM335X_USB0_HS_NEGOTIATION=OFF`.
-- `AM335X_USB0_MSC_READ_ONLY=ON` for an initial read-only check; RW needs OFF.
-  Read-only does not protect the Windows host from a defective USB driver.
-  Use a designated test host (previous BSODs on a work PC), a backup/spare SD
-  and no valuable files; stop after the first fault. Do not deliberately
-  reproduce BSODs on the work PC.
+Для выделения вклада одной правки нужны раздельные испытания при неизменных
+питании, кабеле, карте и файлах. Сравнение двух архивов показывает совокупный результат.
 
-The trace hooks in the shared DCD, TinyUSB usbd.c and msc_device.c are
-compiled out for other examples. Only this example includes the recorder.
-No USB payload, filename, file data, or memory dump is logged.
+### Диагностика
 
-A 48-entry transaction-level ring records metadata in RAM. The existing
-16-entry PIO trace is directed to EP1 rather than EP3 for this target.
-The monitor captures the first in-flight command after WRITE10 with no
-transaction or sampled PIO progress for >=2.5 seconds, even if both DCD
-slots are inactive. It also captures the first subsequent USB reset after
-WRITE10, at the RESET IRQ before software clears EP slots. Hardware registers
-may already have been reset by the USB core. The snapshot includes raw
-and enabled IRQ masks, RX/TX CSR, count, active flags, data progress, and
-recent PIO history. An unread pending snapshot is never overwritten.
-Initial enumeration resets and normal idle awaiting a CBW are not stalls.
-The monitor prints a bounded snapshot outside the IRQ guard, never from ISR.
-It may perturb timing once a fault has already been detected.
+В этой версии общий ключ `AM335X_USB0_HS_NEGOTIATION` используется и примерами CDC.
+Задавайте ON для разрешения HS или OFF для принудительного FS. Значение показано
+при старте, фактическая скорость — в строке `USB0 MSC mounted`.
 
-Return the complete log from `MSC-only trace=1` to `END SNAPSHOT`, including
-any BUS_RESET snapshot. Parameters a/b/c/d are hexadecimal:
+В существующем каталоге сборки явно задайте оба флага трассировки OFF, как в команде
+Release выше. Для обновления сообщений MLO пересоберите и обновите сам загрузчик.
+Для диагностики можно включить флаги независимо.
 
-| Event | a | b | c | d |
-| --- | --- | --- | --- | --- |
-| CBW | SCSI opcode | CBW tag | expected bytes | LBA for READ/WRITE10 |
-| ARM / ARM_BUSY / ARM_FAIL | requested bytes | USBD EP flags | in_isr | 0 |
-| DCD_DONE / QUEUE / QUEUE_FAIL | completed bytes | result | in_isr | 0 |
-| DEQUEUE | completed bytes | result | USBD EP flags | driver index |
-| CLASS | BOT stage | result | completed bytes | data bytes processed before event |
-| IO_BEGIN | LBA | offset | requested bytes | tag |
-| IO_END | LBA | signed callback result, two's complement | prior processed bytes | tag |
-| CSW_ARM / CSW_DONE | tag | residue | status | processed data bytes |
-| BOT_RESET / CLEAR_HALT | prior BOT stage | tag | processed bytes | total bytes |
-| BAD_CBW | signature | actual CBW bytes | 0 | 0 |
-| CLASS_ERROR | result | completed bytes | tag | prior stage |
-| BUS_RESET | IRQ0 status | IRQ1 status | last tag | active command |
-
-BOT stages: CMD=0, DATA=1, STATUS=2, STATUS_SENT=3, NEED_RESET=4.
-QUEUE is an enqueue attempt; QUEUE_FAIL explicitly reports rejection.
-DCD_DONE is the DCD completion event, DEQUEUE shows receipt by the USB task;
-CLASS proves delivery to MSC, and CSW_DONE proves class completion, not any
-higher-level host filesystem flush. Compare the sequence numbers and tag.
-
-Host-side regression script: `bash tests/usb/run_dcd_rx_test.sh`. This exercises
-8 MiB FS RX in the register mock, 8 MiB each READ/WRITE through the actual
-TinyUSB MSC class with fake storage, composite CDC enumeration, and EP1
-recorder snapshots including pre-software-reset data. The actual physical
-bus, Windows driver behavior and target ARM execution are not simulated.
-
-The host syntax check of the changed files uses native GCC with the
-FreeRTOS configuration. An ARM toolchain and clang-format executable were
-not available in this environment; the target build and real transfer
-remain to be verified. Shared thirdparty files retain upstream formatting.
+- `AM335X_USB0_MSC_TRACE=ON` возвращает статистику каждые две секунды при изменениях,
+  регистры DCD, размещение FIFO, 48 событий MSC и 16 событий PIO. В дампе после
+  RESET проверяйте active и предшествующее извлечение. Буфер обмена задаётся
+  `AM335X_USB0_MSC_BUFFER_SIZE`, базовое значение 4096.
+- `AM335X_SD_BOOT_TRACE=ON` возвращает две тестовые записи UART и первые четыре чтения MLO.
+- Для испытаний записи используйте запасную карту с резервной копией. На стенде ранее
+  отмечались сбои Windows. При повторении сбоя остановите тест.

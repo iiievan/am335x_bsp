@@ -864,7 +864,9 @@ bool dcd_init(uint8_t rhport, const tusb_rhport_init_t* rh_init) {
     dcd_connect(rhport);
     DataSyncBarrier();
 
-#if defined(__arm__)
+#if defined(AM335X_MSC_TRACE) && !AM335X_MSC_TRACE
+    LOG_I(kTag, "%s DCD started HSENABLE=%u", PortName(port), unsigned(core.POWER.b.HSENABLE));
+#elif defined(__arm__)
     LOG_I(kTag,
           "%s TinyUSB DCD started (USBSS=%08lX WRAP=%08lX MODE=%03lX HS=%u "
           "CORE=%08lX/M4=%u PER=%08lX CTRL=%08lX)",
@@ -1093,6 +1095,7 @@ bool dcd_edpt_open(uint8_t rhport, tusb_desc_endpoint_t const* desc_ep) {
         DataSyncBarrier();
     }
 
+#if !defined(AM335X_MSC_TRACE) || AM335X_MSC_TRACE
     LOG_I(kTag,
           "%s open EP %02X (%s, FIFO +0x%04X/%uB, mps=%u)",
           PortName(port),
@@ -1101,6 +1104,7 @@ bool dcd_edpt_open(uint8_t rhport, tusb_desc_endpoint_t const* desc_ep) {
           unsigned(alloc.byte_offset()),
           unsigned(alloc.total_bytes()),
           unsigned(mps));
+#endif
     return true;
 }
 

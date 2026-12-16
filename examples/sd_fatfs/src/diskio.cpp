@@ -25,8 +25,10 @@ constexpr BYTE SD_DRIVE = 0u;
 constexpr bool SD_WIDE = false;
 constexpr uint32_t SD_TRANSFER_HZ = 12'000'000u;
 constexpr uint32_t SD_READY_POLLS = 128u;
+#if AM335X_SD_BOOT_TRACE
 constexpr unsigned SD_BOOT_TRACE_LIMIT = 4u;
 unsigned boot_reads_traced = 0u;
+#endif
 #else
 constexpr bool SD_WIDE = true;
 constexpr uint32_t SD_TRANSFER_HZ = TRANSFER_FREQ_HZ;
@@ -149,7 +151,7 @@ extern "C" DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count) {
 
     if ((buff == nullptr) || (count == 0u)) return RES_PARERR;
 
-#if defined(AM335X_SD_BOOT_DISK_IO)
+#if defined(AM335X_SD_BOOT_DISK_IO) && AM335X_SD_BOOT_TRACE
     const bool trace_read = boot_reads_traced < SD_BOOT_TRACE_LIMIT;
     if (trace_read) {
         ++boot_reads_traced;
@@ -182,7 +184,7 @@ extern "C" DRESULT disk_read(BYTE pdrv, BYTE* buff, LBA_t sector, UINT count) {
         return RES_ERROR;
     }
 
-#if defined(AM335X_SD_BOOT_DISK_IO)
+#if defined(AM335X_SD_BOOT_DISK_IO) && AM335X_SD_BOOT_TRACE
     if (trace_read) {
         LOG_I(TAG, "read OK: LBA %lu", static_cast<unsigned long>(sector));
     }

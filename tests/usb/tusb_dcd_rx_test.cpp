@@ -122,7 +122,7 @@ uint32_t g_length = 0;
 uint8_t g_result = 0;
 bool g_from_isr = false;
 
-#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+#if CFG_TUD_MSC && !CFG_TUD_CDC
 constexpr uint8_t kEp = 1;
 #else
 constexpr uint8_t kEp = 3;

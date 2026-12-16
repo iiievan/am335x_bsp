@@ -1,3 +1,4 @@
+option(AM335X_SD_BOOT_TRACE "Log SD loader sink test and first sector reads" OFF)
 option(AM335X_BOOT_LOG_UART "Mirror bootloader logs to polling UART0" ON)
 option(AM335X_BOOT_LOG_RTT "Include RTT in bootloader" OFF)
 
@@ -60,7 +61,8 @@ function(add_am335x_bootloader target from_sd ddr_lab log_uart log_rtt)
         if(NOT EXISTS "${fatfs_dir}/ff.c")
             message(FATAL_ERROR "SD boot requires thirdparty/ff16/source/ff.c")
         endif()
-        target_compile_definitions(${target} PRIVATE AM335X_SD_BOOT_DISK_IO=1)
+        target_compile_definitions(${target} PRIVATE AM335X_SD_BOOT_DISK_IO=1
+            AM335X_SD_BOOT_TRACE=$<BOOL:${AM335X_SD_BOOT_TRACE}>)
         target_sources(${target} PRIVATE
                 src/boot_from_sd.cpp
                 "${CMAKE_CURRENT_SOURCE_DIR}/../sd_fatfs/src/diskio.cpp"

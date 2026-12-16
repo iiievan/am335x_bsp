@@ -52,7 +52,7 @@ extern "C" {
 
 // Enable metadata-only MSC instrumentation exclusively in this example.
 #ifndef AM335X_MSC_TRACE
-#define AM335X_MSC_TRACE 1
+#define AM335X_MSC_TRACE 0
 #endif
 
 #ifdef __cplusplus
