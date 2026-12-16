@@ -7,7 +7,40 @@
 #include "device/dcd.h"
 #include "device/usbd_pvt.h"
 
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+#include "msc_trace.h"
+enum { kOut = 0x01, kIn = 0x81, kSector = 512, kStartLba = 64 };
+static uint32_t trace_tag, trace_op, trace_total, trace_bytes;
+static unsigned trace_commands, trace_statuses, trace_io_open;
+void am335x_msc_trace(msc_trace_kind_t kind, uint8_t ep, uint32_t a, uint32_t b,
+                      uint32_t c, uint32_t d) {
+    if (kind == MSC_TRACE_CBW) {
+        assert(ep == kOut && !trace_io_open);
+        trace_op = a;
+        trace_tag = b;
+        trace_total = c;
+        trace_bytes = 0;
+        ++trace_commands;
+    } else if (kind == MSC_TRACE_IO_BEGIN) {
+        assert(!trace_io_open && d == trace_tag);
+        trace_io_open = 1;
+    } else if (kind == MSC_TRACE_IO_END) {
+        assert(trace_io_open && d == trace_tag);
+        trace_io_open = 0;
+        trace_bytes += b;
+    } else if (kind == MSC_TRACE_CSW_ARM || kind == MSC_TRACE_CSW_DONE) {
+        assert(ep == kIn && a == trace_tag && b == 0 && c == 0);
+        if (trace_op == SCSI_CMD_WRITE_10 || trace_op == SCSI_CMD_READ_10) {
+            assert(trace_bytes == trace_total && d == trace_total);
+        }
+        if (kind == MSC_TRACE_CSW_DONE) {
+            ++trace_statuses;
+        }
+    }
+}
+#else
 enum { kOut = 0x03, kIn = 0x83, kSector = 512, kStartLba = 64 };
+#endif
 static uint8_t* queued_buf;
 static uint16_t queued_len;
 static uint8_t queued_ep;
@@ -256,6 +289,10 @@ int main(void) {
     halted_out = false;
     assert(mscd_control_xfer_cb(0, CONTROL_STAGE_SETUP, &req));
     assert(queued_ep == kOut && queued_len == sizeof(msc_cbw_t));
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+    assert(trace_commands == 258 && trace_statuses == 257 && !trace_io_open);
+    puts("MSC class trace: tags, media byte counts, CSW residue and completion PASS");
+#endif
     printf("MSC BOT: WRITE/READ 8 MiB each, READ CAPACITY, chunk=%u, writes=%lu, failure/reset: PASS\n",
            (unsigned)CFG_TUD_MSC_EP_BUFSIZE, (unsigned long)write_calls);
     return 0;

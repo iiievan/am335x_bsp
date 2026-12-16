@@ -129,6 +129,16 @@ bool UsbSubsystem::EnablePortPhy(PortId port, Role role) noexcept {
                   ControlModuleUsbPhy::kWriteKey;
         phy.b.cm_pwrdn = 0;
         phy.b.otg_pwrdn = 0;
+        // Disable & bypass Charger Detection state machine so it cannot disturb DP/DM.
+        phy.b.chgdet_dis = 1;
+        phy.b.chgdet_rstrt = 0;
+        phy.b.srcondm = 0;
+        phy.b.sinkondp = 0;
+        phy.b.chgisink_en = 0;
+        phy.b.chgvsrc_en = 0;
+        phy.b.dmpulldn = 0;
+        phy.b.dppullup = 0;
+        phy.b.cdet_extctl = 1;
         phy.b.gpiomode = 0;
         phy.b.otgvdet_en = 1;
         phy.b.otgsessenden = 1;
@@ -139,6 +149,15 @@ bool UsbSubsystem::EnablePortPhy(PortId port, Role role) noexcept {
                   ControlModuleUsbPhy::kWriteKey;
         phy.b.cm_pwrdn = 0;
         phy.b.otg_pwrdn = 0;
+        phy.b.chgdet_dis = 1;
+        phy.b.chgdet_rstrt = 0;
+        phy.b.srcondm = 0;
+        phy.b.sinkondp = 0;
+        phy.b.chgisink_en = 0;
+        phy.b.chgvsrc_en = 0;
+        phy.b.dmpulldn = 0;
+        phy.b.dppullup = 0;
+        phy.b.cdet_extctl = 1;
         phy.b.gpiomode = 0;
         phy.b.otgvdet_en = 1;
         phy.b.otgsessenden = 1;

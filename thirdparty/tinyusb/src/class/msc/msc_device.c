@@ -34,6 +34,13 @@
 
 #include "msc_device.h"
 
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+#include "msc_trace.h"
+#define MSC_DIAG(...) am335x_msc_trace(__VA_ARGS__)
+#else
+#define MSC_DIAG(...) ((void)0)
+#endif
+
 // Level where CFG_TUSB_DEBUG must be at least for this driver is logged
 #ifndef CFG_TUD_MSC_LOG_LEVEL
   #define CFG_TUD_MSC_LOG_LEVEL   CFG_TUD_LOG_LEVEL
@@ -115,6 +122,8 @@ TU_ATTR_ALWAYS_INLINE static inline bool send_csw(mscd_interface_t* p_msc) {
   p_msc->csw.data_residue = p_msc->cbw.total_bytes - p_msc->xferred_len;
   p_msc->stage = MSC_STAGE_STATUS_SENT;
   memcpy(_mscd_epbuf.buf, &p_msc->csw, sizeof(msc_csw_t)); //-V1086
+  MSC_DIAG(MSC_TRACE_CSW_ARM, p_msc->ep_in, p_msc->csw.tag, p_msc->csw.data_residue,
+           p_msc->csw.status, p_msc->xferred_len);
   return usbd_edpt_xfer(rhport, p_msc->ep_in , _mscd_epbuf.buf, sizeof(msc_csw_t), false);
 }
 
@@ -414,6 +423,7 @@ bool mscd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
        TUSB_REQ_CLEAR_FEATURE     == request->bRequest                    &&
        TUSB_REQ_FEATURE_EDPT_HALT == request->wValue ) {
     uint8_t const ep_addr = tu_u16_low(request->wIndex);
+    MSC_DIAG(MSC_TRACE_CLEAR_HALT, ep_addr, p_msc->stage, p_msc->cbw.tag, p_msc->xferred_len, p_msc->total_len);
 
     if (p_msc->stage == MSC_STAGE_NEED_RESET) {
       // reset recovery is required to recover from this stage
@@ -448,6 +458,7 @@ bool mscd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
     case MSC_REQ_RESET:
       TU_LOG_DRV("  MSC BOT Reset\r\n");
       TU_VERIFY(request->wValue == 0 && request->wLength == 0);
+      MSC_DIAG(MSC_TRACE_BOT_RESET, 0, p_msc->stage, p_msc->cbw.tag, p_msc->xferred_len, p_msc->total_len);
       proc_bot_reset(p_msc); // driver state reset
       tud_control_status(rhport, request);
     break;
@@ -472,9 +483,12 @@ bool mscd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
 bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t xferred_bytes) {
   mscd_interface_t* p_msc = &_mscd_itf;
 
+  MSC_DIAG(MSC_TRACE_CLASS, ep_addr, p_msc->stage, event, xferred_bytes, p_msc->xferred_len);
+
   // AM335x BSP: Never pass failed DCD data to the block-write callback.
   // A failed endpoint transfer invalidates the BOT phase; require Reset Recovery.
   if (event != XFER_RESULT_SUCCESS) {
+    MSC_DIAG(MSC_TRACE_CLASS_ERROR, ep_addr, event, xferred_bytes, p_msc->cbw.tag, p_msc->stage);
     p_msc->pending_io = false;
     p_msc->stage = MSC_STAGE_NEED_RESET;
     usbd_edpt_stall(rhport, p_msc->ep_in);
@@ -496,6 +510,7 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
 
       if (!(xferred_bytes == sizeof(msc_cbw_t) && signature == MSC_CBW_SIGNATURE)) {
         // BOT 6.6.1 If CBW is not valid stall both endpoints until reset recovery
+        MSC_DIAG(MSC_TRACE_BAD_CBW, ep_addr, signature, xferred_bytes, 0, 0);
         TU_LOG_DRV("  SCSI CBW is not valid\r\n");
         p_msc->stage = MSC_STAGE_NEED_RESET;
         usbd_edpt_stall(rhport, p_msc->ep_in);
@@ -504,6 +519,9 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
       }
 
       memcpy(p_cbw, _mscd_epbuf.buf, sizeof(msc_cbw_t));
+      MSC_DIAG(MSC_TRACE_CBW, ep_addr, p_cbw->command[0], p_cbw->tag, p_cbw->total_bytes,
+               (p_cbw->command[0] == SCSI_CMD_READ_10 || p_cbw->command[0] == SCSI_CMD_WRITE_10)
+                 ? rdwr10_get_lba(p_cbw->command) : 0);
 
       TU_LOG_DRV("  SCSI Command [Lun%u]: %s\r\n", p_cbw->lun, tu_lookup_find(&_msc_scsi_cmd_table, p_cbw->command[0]));
       // TU_LOG_MEM(CFG_TUD_MSC_LOG_LEVEL, p_cbw, xferred_bytes, 2);
@@ -635,6 +653,7 @@ bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t
     case MSC_STAGE_STATUS_SENT:
       // Status phase is complete
       if ((ep_addr == p_msc->ep_in) && (xferred_bytes == sizeof(msc_csw_t))) {
+        MSC_DIAG(MSC_TRACE_CSW_DONE, ep_addr, p_csw->tag, p_csw->data_residue, p_csw->status, p_msc->xferred_len);
         TU_LOG_DRV("  SCSI Status [Lun%u] = %u\r\n", p_cbw->lun, p_csw->status);
         // TU_LOG_MEM(CFG_TUD_MSC_LOG_LEVEL, p_csw, xferred_bytes, 2);
 
@@ -869,7 +888,9 @@ static void proc_read10_cmd(mscd_interface_t* p_msc) {
   int32_t nbytes = (int32_t)tu_min32(CFG_TUD_MSC_EP_BUFSIZE, p_cbw->total_bytes - p_msc->xferred_len);
 
   p_msc->pending_io = true;
+  MSC_DIAG(MSC_TRACE_IO_BEGIN, p_msc->ep_in, lba, offset, (uint32_t)nbytes, p_msc->cbw.tag);
   nbytes = tud_msc_read10_cb(p_cbw->lun, lba, offset, _mscd_epbuf.buf, (uint32_t)nbytes);
+  MSC_DIAG(MSC_TRACE_IO_END, p_msc->ep_in, lba, (uint32_t)nbytes, p_msc->xferred_len, p_msc->cbw.tag);
   if (nbytes != TUD_MSC_RET_ASYNC) {
     p_msc->pending_io = false;
     proc_read_io_data(p_msc, nbytes);
@@ -929,7 +950,9 @@ static void proc_write10_host_data(mscd_interface_t* p_msc, uint32_t xferred_byt
   uint32_t const offset = p_msc->xferred_len % block_sz;
 
   p_msc->pending_io = true;
+  MSC_DIAG(MSC_TRACE_IO_BEGIN, p_msc->ep_out, lba, offset, xferred_bytes, p_msc->cbw.tag);
   int32_t nbytes =  tud_msc_write10_cb(p_cbw->lun, lba, offset, _mscd_epbuf.buf, xferred_bytes);
+  MSC_DIAG(MSC_TRACE_IO_END, p_msc->ep_out, lba, (uint32_t)nbytes, p_msc->xferred_len, p_msc->cbw.tag);
   if (nbytes != TUD_MSC_RET_ASYNC) {
     p_msc->pending_io = false;
     proc_write_io_data(p_msc, xferred_bytes, nbytes);

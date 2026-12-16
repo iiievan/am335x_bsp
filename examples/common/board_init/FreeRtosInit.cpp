@@ -3,8 +3,11 @@
 #include "BoardInit.hpp"
 #include "DdrClocks.hpp"
 #include "FreeRTOS.h"
+#include "drivers/pmic/Tps65217.hpp"
+#include "hal/I2C/I2C.hpp"
 #include "hal/INTC.hpp"
 #include "hal/MMU.hpp"
+#include "hal/PERF.hpp"
 #include "hal/boards/beaglebone_black.hpp"
 #include "hal/sysTimer.hpp"
 #include "log/log.h"
@@ -78,7 +81,9 @@ extern "C" void vApplicationIRQHandler(void) {
 
             HAL::TIMERS::sys_time.increment();
 
-            FreeRTOS_Tick_Handler();
+            if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
+                FreeRTOS_Tick_Handler();
+            }
             HAL::TIMERS::sys_time.IRQ_enable(IRQ_OVF);  // Enable the DM_Timer interrupts
             HAL::TIMERS::sys_time.sys_interrupt_enable();
             break;
@@ -189,6 +194,81 @@ static void rtt_cache_clean() {
 
 #endif
 
+namespace {
+
+uint32_t PreSchedulerNowMs() noexcept {
+    static bool initialized = false;
+    static uint32_t last_cycles = 0;
+    static uint64_t total_cycles = 0;
+    static uint32_t cycles_per_ms = 1'000'000u;
+
+    const uint32_t now = HAL::PERF::get_cycle_count();
+    if (!initialized) {
+        const uint32_t hz = HAL::PERF::get_mpu_freq_hz();
+        if (hz >= 1'000'000u) {
+            cycles_per_ms = hz / 1000u;
+        }
+        last_cycles = now;
+        total_cycles = 0;
+        initialized = true;
+        return 0u;
+    }
+
+    total_cycles += static_cast<uint32_t>(now - last_cycles);
+    last_cycles = now;
+    return static_cast<uint32_t>(total_cycles / cycles_per_ms);
+}
+
+void ConfigureBeagleBonePmic() noexcept {
+    using DRIVERS::PMIC::Tps65217;
+
+    Board::configure_i2c0_pins();
+
+    HAL::I2C::Master i2c0(REGS::I2C::AM335x_I2C_0_BASE);
+    const auto init_st = i2c0.init(HAL::I2C::Speed::Standard);
+    if (init_st != HAL::I2C::Status::Ok) {
+        LOG_W(TAG, "PMIC I2C0 init failed: %s", HAL::I2C::status_name(init_st));
+        return;
+    }
+
+    // HAL::I2C::Master uses I2C0INT; enable CPU IRQs only for this pre-scheduler step.
+    HAL::INTC::master_IRQ_enable();
+    Tps65217 pmic(i2c0, PreSchedulerNowMs);
+    Tps65217::Config cfg{};
+    cfg.vdd_mpu_code = Tps65217::kVddMpu1325mV;
+    cfg.usb_limit = Tps65217::UsbCurrentLimit::k1800mA;
+    cfg.disable_charger = true;
+    const auto rep = pmic.ConfigureBeagleBoneBlack(cfg);
+    HAL::INTC::master_IRQ_disable();
+
+    if (rep.ok) {
+        LOG_I(TAG,
+              "PMIC TPS65217 (id=%02X): STATUS=%02X PPATH=%02X->%02X(IUSB=%umA) "
+              "CHG1=%02X->%02X DCDC2=%02X->%02X(%umV) PGOOD=%02X",
+              unsigned(rep.chip_id),
+              unsigned(rep.status),
+              unsigned(rep.ppath_before),
+              unsigned(rep.ppath_after),
+              unsigned(Tps65217::UsbLimitMa(cfg.usb_limit)),
+              unsigned(rep.chg1_before),
+              unsigned(rep.chg1_after),
+              unsigned(rep.dcdc2_before),
+              unsigned(rep.dcdc2_after),
+              unsigned(Tps65217::DecodeDcdcMv(rep.dcdc2_after)),
+              unsigned(rep.pgood_after));
+    } else {
+        LOG_W(TAG,
+              "PMIC TPS65217 config failed (%s, id=%02X, DCDC2=%02X->%02X, slew_to=%u)",
+              HAL::I2C::status_name(rep.i2c_status),
+              unsigned(rep.chip_id),
+              unsigned(rep.dcdc2_before),
+              unsigned(rep.dcdc2_after),
+              unsigned(rep.slew_timed_out));
+    }
+}
+
+}  // namespace
+
 bool EXAMPLES::InitFreeRtosBoard() {
     copy_vector_table();
 
@@ -200,7 +280,9 @@ bool EXAMPLES::InitFreeRtosBoard() {
 
     init_memory();
 
-    InitDdrApplicationClocks();
+    // Bring up CORE/PER/interface clocks first (48 MHz for UART0 & I2C0, PER SD_DIV=4)
+    // so PMIC can raise VDD_MPU to 1.325 V and IUSB to 1800 mA before locking MPU at 1 GHz.
+    InitDdrPeripheralClocks();
 
     HAL::INTC::init();  // Initializing the ARM Interrupt Controller.
 
@@ -213,6 +295,9 @@ bool EXAMPLES::InitFreeRtosBoard() {
           "Logging ready: RTT=%u UART=%u",
           unsigned(AM335X_FREERTOS_LOG_RTT),
           unsigned(AM335X_FREERTOS_LOG_UART));
+
+    ConfigureBeagleBonePmic();
+    InitMpuPll();
 
     return true;
 }

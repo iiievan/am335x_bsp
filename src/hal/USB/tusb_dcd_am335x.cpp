@@ -14,6 +14,9 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 #endif
 #include "tusb.h"
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+#include "msc_trace.h"
+#endif
 #if CFG_TUD_ENABLED
 #include "device/dcd.h"
 #endif
@@ -31,6 +34,11 @@ using namespace REGS::USB;
 constexpr char kTag[] = "tusb_dcd";
 constexpr size_t kMaxLocalEps = 15;  // Local endpoints 1..15 (IN and OUT each).
 constexpr uint16_t kEp0Mps = CFG_TUD_ENDPOINT0_SIZE;
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+constexpr uint8_t kTraceEndpoint = 1u;  // MSC-only example.
+#else
+constexpr uint8_t kTraceEndpoint = 3u;  // CDC+MSC example.
+#endif
 
 enum class Ep0DevState : uint8_t {
     kIdle,
@@ -128,8 +136,8 @@ void PushTraceLocked(DevPortState& st,
                      uint16_t count,
                      uint16_t xferred,
                      uint16_t total) noexcept {
-    // Only trace EP3 (MSC Bulk) to keep the 16-entry window focused on MSC traffic.
-    if (epn != 3u) {
+    // Keep the packet-level window focused on the MSC endpoint.
+    if (epn != kTraceEndpoint) {
         return;
     }
     auto& e = st.trace[st.trace_head % TinyUsbDevice::kTraceCapacity];
@@ -144,7 +152,7 @@ void PushTraceLocked(DevPortState& st,
 }
 
 void InspectPossibleCbwLocked(DevPortState& st, DevEpSlot& slot, uint8_t epn, uint16_t len) noexcept {
-    if (epn != 3u || slot.buf == nullptr) {
+    if (epn != kTraceEndpoint || slot.buf == nullptr) {
         return;
     }
     if (len == 31u && slot.buf[0] == 0x55u && slot.buf[1] == 0x53u && slot.buf[2] == 0x42u &&
@@ -245,6 +253,12 @@ void EmitDevXferComplete(uint8_t rhport,
     } else {
         ++st.xfer_errors;
     }
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+    if (rhport == 0u && tu_edpt_number(ep_addr) == kTraceEndpoint) {
+        am335x_msc_trace(MSC_TRACE_DCD_DONE, ep_addr, len, static_cast<uint32_t>(result),
+                         static_cast<uint32_t>(in_isr), 0u);
+    }
+#endif
     dcd_event_xfer_complete(rhport, ep_addr, len, static_cast<uint8_t>(result), in_isr);
 }
 
@@ -850,13 +864,29 @@ bool dcd_init(uint8_t rhport, const tusb_rhport_init_t* rh_init) {
     dcd_connect(rhport);
     DataSyncBarrier();
 
+#if defined(__arm__)
     LOG_I(kTag,
-          "%s TinyUSB DCD started (USBSS=%08lX WRAP=%08lX MODE=%03lX HS=%u)",
+          "%s TinyUSB DCD started (USBSS=%08lX WRAP=%08lX MODE=%03lX HS=%u "
+          "CORE=%08lX/M4=%u PER=%08lX CTRL=%08lX)",
           PortName(port),
           static_cast<unsigned long>(AM335x_USBSS->REVREG.reg),
           static_cast<unsigned long>(wrap.REV.reg),
           static_cast<unsigned long>(wrap.MODE.reg),
+          unsigned(core.POWER.b.HSENABLE),
+          static_cast<unsigned long>(REGS::PRCM::AM335x_CM_WKUP->CLKSEL_DPLL_CORE.reg),
+          unsigned(REGS::PRCM::AM335x_CM_WKUP->DIV_M4_DPLL_CORE.b.HSDIVIDER_CLKOUT1_DIV),
+          static_cast<unsigned long>(REGS::PRCM::AM335x_CM_WKUP->CLKSEL_DPLL_PERIPH.reg),
+          static_cast<unsigned long>(
+              (port == PortId::kUsb0) ? REGS::CONTROL_MODULE::AM335x_CONTROL_MODULE->usb_ctrl0.reg
+                                      : REGS::CONTROL_MODULE::AM335x_CONTROL_MODULE->usb_ctrl1.reg));
+#else
+    LOG_I(kTag,
+          "%s TinyUSB DCD started (WRAP=%08lX MODE=%03lX HS=%u)",
+          PortName(port),
+          static_cast<unsigned long>(wrap.REV.reg),
+          static_cast<unsigned long>(wrap.MODE.reg),
           unsigned(core.POWER.b.HSENABLE));
+#endif
     return true;
 }
 
@@ -1318,6 +1348,12 @@ void dcd_int_handler(uint8_t rhport) {
     }
 
     if (usb_stat & WrapperIrq1::kResetBabble) {
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+        if (rhport == 0u) {
+            // Preserve the state at RESET IRQ, before software clears endpoint slots.
+            am335x_msc_trace_before_reset(ep_stat, usb_stat);
+        }
+#endif
         ResetAllDeviceEndpoints(rhport);
         core.FADDR.reg = 0;
         core.INTRTXE.reg = WrapperIrq0::kEp0;

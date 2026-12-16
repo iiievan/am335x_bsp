@@ -1,6 +1,12 @@
 set(USB0_MSC_TARGET am335x_usb0_msc_sd)
-option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" OFF)
+option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" ON)
 option(AM335X_USB0_MSC_READ_ONLY "Expose microSD as read-only USB Mass Storage" OFF)
+option(AM335X_USB0_MSC_TRACE "Capture MSC-only BOT/DCD diagnostics" ON)
+set(AM335X_USB0_MSC_BUFFER_SIZE 4096 CACHE STRING "MSC I/O chunk in bytes")
+set_property(CACHE AM335X_USB0_MSC_BUFFER_SIZE PROPERTY STRINGS 512 1024 2048 4096 8192 16384)
+if(NOT AM335X_USB0_MSC_BUFFER_SIZE MATCHES "^(512|1024|2048|4096|8192|16384)$")
+    message(FATAL_ERROR "Invalid AM335X_USB0_MSC_BUFFER_SIZE")
+endif()
 
 set(FREERTOS_LOG_RTT 1)
 set(FREERTOS_LOG_UART 1)
@@ -18,6 +24,7 @@ add_am335x_firmware(${USB0_MSC_TARGET}
         "${PROJECT_SOURCE_DIR}/examples/freertos/am335x_freertos.ld"
     SOURCES
         src/main.cpp
+        src/MscTrace.cpp
         src/usb_descriptors.c
         "${PROJECT_SOURCE_DIR}/examples/freertos/src/logging.cpp"
     LIBRARIES
@@ -33,6 +40,8 @@ add_am335x_firmware(${USB0_MSC_TARGET}
         AM335X_FREERTOS_LOG_UART=${FREERTOS_LOG_UART}
         AM335X_USB0_HS_NEGOTIATION=$<BOOL:${AM335X_USB0_HS_NEGOTIATION}>
         AM335X_USB0_MSC_READ_ONLY=$<BOOL:${AM335X_USB0_MSC_READ_ONLY}>
+        AM335X_USB0_MSC_BUFFER_SIZE=${AM335X_USB0_MSC_BUFFER_SIZE}
+        AM335X_MSC_TRACE=$<BOOL:${AM335X_USB0_MSC_TRACE}>
 )
 
 am335x_use_board_init(${USB0_MSC_TARGET} FreeRtosInit)

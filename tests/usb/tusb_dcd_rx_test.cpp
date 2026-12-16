@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +17,13 @@
 #endif
 #include "tusb.h"
 #include "device/dcd.h"
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+#include "msc_trace.h"
+static unsigned g_snapshots = 0;
+static bool g_saw_reset = false;
+static bool g_saw_quiet = false;
+static bool g_saw_partial = false;
+#endif
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -26,7 +34,23 @@ static uint32_t g_fake_ms = 0;
 
 extern "C" {
 uint32_t tusb_time_millis_api(void) { return g_fake_ms; }
-void log_print_format(log_level_t, const char*, const char*, ...) {}
+void log_print_format(log_level_t, const char*, const char* fmt, ...) {
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+    char line[256]{};
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, args);
+    va_end(args);
+    if (std::strstr(line, "SNAPSHOT ")) {
+        ++g_snapshots;
+        g_saw_reset |= std::strstr(line, "BUS_RESET") != nullptr;
+        g_saw_quiet |= std::strstr(line, "QUIET") != nullptr;
+    }
+    g_saw_partial |= std::strstr(line, "OUT=1:64/4096") != nullptr;
+#else
+    (void)fmt;
+#endif
+}
 }
 
 namespace HAL::INTC {
@@ -98,7 +122,11 @@ uint32_t g_length = 0;
 uint8_t g_result = 0;
 bool g_from_isr = false;
 
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+constexpr uint8_t kEp = 1;
+#else
 constexpr uint8_t kEp = 3;
+#endif
 auto& g_ep = g_fake_dev[0].EP[kEp - 1u];
 
 void Dispatch(uint32_t ep_status = 0, uint32_t bus_status = 0) {
@@ -278,6 +306,27 @@ int main() {
     ExerciseBulk(512, 4096, 65536);
     assert(Debug().rx_packets == Debug().rx_acked && Debug().rx_overflows == 0);
 
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+    // The flight recorder must preserve a partial transfer across software reset.
+    // Switch back to full-speed for a 64-byte packet.
+    Dispatch(0, WrapperIrq1::kResetBabble);
+    Open(64);
+    am335x_msc_trace(MSC_TRACE_CBW, kEp, 0x2A, 0x12345678, 65536, 256);
+    Arm(data, 4096);
+    Packet(64, 0xABCD1234);
+    am335x_msc_trace_monitor();
+    g_fake_ms += 3000;
+    am335x_msc_trace_monitor();
+    assert(g_snapshots == 1 && g_saw_quiet && g_saw_partial);
+    g_saw_partial = false;
+    Dispatch(0, WrapperIrq1::kResetBabble);
+    assert(!Debug().out_active);
+    am335x_msc_trace_monitor();
+    assert(g_snapshots == 2 && g_saw_reset && g_saw_partial);
+    am335x_msc_trace_monitor();
+    assert(g_snapshots == 2);
+    puts("MSC EP1 flight recorder: stall and pre-cleanup reset snapshot PASS");
+#endif
     puts("DCD RX: FS 8 MiB + 64 KiB / HS 64 KiB, BOT READ/CSW, unread/defer, short/ZLP, overflow, reset: PASS");
     return 0;
 }

@@ -35,6 +35,16 @@
 #include "device/usbd.h"
 #include "device/usbd_pvt.h"
 
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+#include "msc_trace.h"
+static inline bool am335x_trace_ep(uint8_t ep) { return ep == 0x01u || ep == 0x81u; }
+#define USBD_MSC_DIAG(kind, ep, a, b, c, d) do { \
+  if (am335x_trace_ep(ep)) am335x_msc_trace(kind, ep, a, b, c, d); \
+} while (0)
+#else
+#define USBD_MSC_DIAG(...) ((void)0)
+#endif
+
 //--------------------------------------------------------------------+
 // USBD Configuration
 //--------------------------------------------------------------------+
@@ -428,7 +438,20 @@ static osal_queue_t _usbd_q;
 #endif
 
 TU_ATTR_ALWAYS_INLINE static inline bool queue_event(dcd_event_t const * event, bool in_isr) {
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+  if (event->event_id == DCD_EVENT_XFER_COMPLETE) {
+    USBD_MSC_DIAG(MSC_TRACE_QUEUE, event->xfer_complete.ep_addr,
+                  event->xfer_complete.len, event->xfer_complete.result, in_isr, 0);
+  }
+  const bool queued = osal_queue_send(_usbd_q, event, in_isr);
+  if (!queued && event->event_id == DCD_EVENT_XFER_COMPLETE) {
+    USBD_MSC_DIAG(MSC_TRACE_QUEUE_FAIL, event->xfer_complete.ep_addr,
+                  event->xfer_complete.len, event->xfer_complete.result, in_isr, 0);
+  }
+  TU_ASSERT(queued);
+#else
   TU_ASSERT(osal_queue_send(_usbd_q, event, in_isr));
+#endif
   tud_event_hook_cb(event->rhport, event->event_id, in_isr);
   return true;
 }
@@ -760,6 +783,8 @@ void tud_task_ext(uint32_t timeout_ms, bool in_isr) {
         uint8_t const epnum = tu_edpt_number(ep_addr);
         uint8_t const ep_dir = tu_edpt_dir(ep_addr);
 
+        USBD_MSC_DIAG(MSC_TRACE_DEQUEUE, ep_addr, event.xfer_complete.len, event.xfer_complete.result,
+                      _usbd_dev.ep_status[epnum][ep_dir], _usbd_dev.ep2drv[epnum][ep_dir]);
         TU_LOG_USBD("on EP %02X with %u bytes\r\n", ep_addr, (unsigned int) event.xfer_complete.len);
 
         // Clear busy + claimed
@@ -1584,7 +1609,13 @@ bool usbd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t* buffer, uint16_t t
 #endif
 
   // Attempt to transfer on a busy endpoint, sound like an race condition !
+#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+  if (_usbd_dev.ep_status[epnum][dir] & TU_EDPT_STATE_BUSY) {
+    USBD_MSC_DIAG(MSC_TRACE_ARM_BUSY, ep_addr, total_bytes, _usbd_dev.ep_status[epnum][dir], is_isr, 0);
+  }
+#endif
   TU_ASSERT((_usbd_dev.ep_status[epnum][dir] & TU_EDPT_STATE_BUSY) == 0);
+  USBD_MSC_DIAG(MSC_TRACE_ARM, ep_addr, total_bytes, _usbd_dev.ep_status[epnum][dir], is_isr, 0);
 
   // Set busy first since the actual transfer can be complete before dcd_edpt_xfer()
   // could return and USBD task can preempt and clear the busy
@@ -1594,6 +1625,7 @@ bool usbd_edpt_xfer(uint8_t rhport, uint8_t ep_addr, uint8_t* buffer, uint16_t t
     return true;
   } else {
     // DCD error, mark endpoint as ready to allow next transfer
+    USBD_MSC_DIAG(MSC_TRACE_ARM_FAIL, ep_addr, total_bytes, _usbd_dev.ep_status[epnum][dir], is_isr, 0);
     _usbd_dev.ep_status[epnum][dir] &= (uint8_t) ~(TU_EDPT_STATE_BUSY | TU_EDPT_STATE_CLAIMED);
     TU_LOG_USBD("FAILED\r\n");
     TU_BREAKPOINT();

@@ -151,3 +151,77 @@ UART0 initialized...
 [    2.299]: [I][usb0_msc]: MSC stats: rd=1217 blks wr=0 blks err=0 (IRQs=10122 xfers=526)
 [    4.307]: [I][usb0_msc]: MSC stats: rd=1223 blks wr=0 blks err=0 (IRQs=10186 xfers=548)
 ```
+
+## 2026-12-16 — separate MSC-only bulk diagnosis
+
+The same write stall occurs with CDC+MSC (EP03/83) and with this MSC-only
+example (EP01/81), even after the independent Cortex-A8 context overlay.
+USB Reset and re-enumeration recur about every 20–22 s. MMCSD reports no
+errors; successful storage operations and the RTOS monitor keep progressing
+between resets. CDC, eMMC and the FreeRTOS port are not changed here.
+
+Build the target `am335x_usb0_msc_sd` in Release. Initially preserve Full-Speed,
+the 4096-byte MSC buffer, single buffering, PIO, and 4-bit SD at 25 MHz.
+This is a diagnostic overlay, not a protocol fix.
+
+- `AM335X_USB0_MSC_TRACE=ON` (default): record metadata only.
+- `AM335X_USB0_MSC_BUFFER_SIZE=4096` (baseline). Use 512 only in a subsequent
+  separate experiment if needed; allowed sizes 512, 1024, 2048, 4096, 8192, 16384.
+- `AM335X_USB0_HS_NEGOTIATION=OFF`.
+- `AM335X_USB0_MSC_READ_ONLY=ON` for an initial read-only check; RW needs OFF.
+  Read-only does not protect the Windows host from a defective USB driver.
+  Use a designated test host (previous BSODs on a work PC), a backup/spare SD
+  and no valuable files; stop after the first fault. Do not deliberately
+  reproduce BSODs on the work PC.
+
+The trace hooks in the shared DCD, TinyUSB usbd.c and msc_device.c are
+compiled out for other examples. Only this example includes the recorder.
+No USB payload, filename, file data, or memory dump is logged.
+
+A 48-entry transaction-level ring records metadata in RAM. The existing
+16-entry PIO trace is directed to EP1 rather than EP3 for this target.
+The monitor captures the first in-flight command after WRITE10 with no
+transaction or sampled PIO progress for >=2.5 seconds, even if both DCD
+slots are inactive. It also captures the first subsequent USB reset after
+WRITE10, at the RESET IRQ before software clears EP slots. Hardware registers
+may already have been reset by the USB core. The snapshot includes raw
+and enabled IRQ masks, RX/TX CSR, count, active flags, data progress, and
+recent PIO history. An unread pending snapshot is never overwritten.
+Initial enumeration resets and normal idle awaiting a CBW are not stalls.
+The monitor prints a bounded snapshot outside the IRQ guard, never from ISR.
+It may perturb timing once a fault has already been detected.
+
+Return the complete log from `MSC-only trace=1` to `END SNAPSHOT`, including
+any BUS_RESET snapshot. Parameters a/b/c/d are hexadecimal:
+
+| Event | a | b | c | d |
+| --- | --- | --- | --- | --- |
+| CBW | SCSI opcode | CBW tag | expected bytes | LBA for READ/WRITE10 |
+| ARM / ARM_BUSY / ARM_FAIL | requested bytes | USBD EP flags | in_isr | 0 |
+| DCD_DONE / QUEUE / QUEUE_FAIL | completed bytes | result | in_isr | 0 |
+| DEQUEUE | completed bytes | result | USBD EP flags | driver index |
+| CLASS | BOT stage | result | completed bytes | data bytes processed before event |
+| IO_BEGIN | LBA | offset | requested bytes | tag |
+| IO_END | LBA | signed callback result, two's complement | prior processed bytes | tag |
+| CSW_ARM / CSW_DONE | tag | residue | status | processed data bytes |
+| BOT_RESET / CLEAR_HALT | prior BOT stage | tag | processed bytes | total bytes |
+| BAD_CBW | signature | actual CBW bytes | 0 | 0 |
+| CLASS_ERROR | result | completed bytes | tag | prior stage |
+| BUS_RESET | IRQ0 status | IRQ1 status | last tag | active command |
+
+BOT stages: CMD=0, DATA=1, STATUS=2, STATUS_SENT=3, NEED_RESET=4.
+QUEUE is an enqueue attempt; QUEUE_FAIL explicitly reports rejection.
+DCD_DONE is the DCD completion event, DEQUEUE shows receipt by the USB task;
+CLASS proves delivery to MSC, and CSW_DONE proves class completion, not any
+higher-level host filesystem flush. Compare the sequence numbers and tag.
+
+Host-side regression script: `bash tests/usb/run_dcd_rx_test.sh`. This exercises
+8 MiB FS RX in the register mock, 8 MiB each READ/WRITE through the actual
+TinyUSB MSC class with fake storage, composite CDC enumeration, and EP1
+recorder snapshots including pre-software-reset data. The actual physical
+bus, Windows driver behavior and target ARM execution are not simulated.
+
+The host syntax check of the changed files uses native GCC with the
+FreeRTOS configuration. An ARM toolchain and clang-format executable were
+not available in this environment; the target build and real transfer
+remain to be verified. Shared thirdparty files retain upstream formatting.

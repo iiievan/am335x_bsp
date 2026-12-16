@@ -45,7 +45,15 @@ extern "C" {
 #define CFG_TUD_VENDOR            0
 
 // 4 KiB (8 x 512B SD sectors) per SCSI transfer for multi-block CMD18/CMD25 efficiency
-#define CFG_TUD_MSC_EP_BUFSIZE    4096
+#ifndef AM335X_USB0_MSC_BUFFER_SIZE
+#define AM335X_USB0_MSC_BUFFER_SIZE 4096
+#endif
+#define CFG_TUD_MSC_EP_BUFSIZE    AM335X_USB0_MSC_BUFFER_SIZE
+
+// Enable metadata-only MSC instrumentation exclusively in this example.
+#ifndef AM335X_MSC_TRACE
+#define AM335X_MSC_TRACE 1
+#endif
 
 #ifdef __cplusplus
 }

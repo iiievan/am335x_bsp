@@ -12,6 +12,7 @@
 #include "hal/boards/beaglebone_black.hpp"
 #include "log/log.h"
 #include "logging.hpp"
+#include "msc_trace.h"
 #include "task.h"
 
 #if defined(__GNUC__)
@@ -155,21 +156,35 @@ void MonitorTask(void* param) {
     uint32_t last_reads = 0;
     uint32_t last_writes = 0;
     uint32_t last_errs = 0;
+    uint32_t last_resets = 0;
     uint32_t ticks = 0;
 
     for (;;) {
         Board::USR1.toggle();
         vTaskDelay(pdMS_TO_TICKS(500));
+        am335x_msc_trace_monitor();
         if (++ticks >= 4u) {
             ticks = 0;
             const uint32_t r = g_read_blocks;
             const uint32_t w = g_write_blocks;
             const uint32_t e = g_io_errors;
+            const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
+            if (s.bus_resets != last_resets) {
+                last_resets = s.bus_resets;
+                LOG_I(kTag,
+                      "USB0 reset=%lu disconnect=%lu (%s addr=%u setups=%lu irqs=%lu xfers=%lu)",
+                      static_cast<unsigned long>(s.bus_resets),
+                      static_cast<unsigned long>(s.bus_disconnects),
+                      SpeedName(s.speed),
+                      unsigned(s.address),
+                      static_cast<unsigned long>(s.setup_packets),
+                      static_cast<unsigned long>(s.irq_count),
+                      static_cast<unsigned long>(s.xfer_completed));
+            }
             if (r != last_reads || w != last_writes || e != last_errs) {
                 last_reads = r;
                 last_writes = w;
                 last_errs = e;
-                const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
                 LOG_I(kTag,
                       "MSC stats: rd=%lu blks wr=%lu blks err=%lu (IRQs=%lu xfers=%lu)",
                       static_cast<unsigned long>(r),
@@ -411,6 +426,8 @@ int main() {
     }
 
     LOG_I(kTag, "AM335x FreeRTOS + TinyUSB 0.21.0 Device (USB0 microSD Mass Storage)");
+    LOG_I(kTag, "MSC-only trace=%u buf=%u (EP01/81)", unsigned(AM335X_MSC_TRACE),
+          unsigned(CFG_TUD_MSC_EP_BUFSIZE));
 
     if (!App::Logging::prepare_scheduler()) {
         LOG_E(kTag, "Logging mutex allocation failed");
