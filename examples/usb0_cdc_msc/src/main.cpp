@@ -67,6 +67,12 @@ uint32_t g_sd_freq_hz = 0;
 volatile uint32_t g_read_blocks = 0;
 volatile uint32_t g_write_blocks = 0;
 volatile uint32_t g_io_errors = 0;
+// Separate media latency from missing USB OUT data. Timestamps use the same
+// monotonic timer as the DCD flight recorder.
+volatile bool g_write_in_progress = false;
+volatile uint32_t g_write_started_ms = 0;
+volatile uint32_t g_max_write_ms = 0;
+volatile uint32_t g_write_calls = 0;
 
 const char* CardTypeName(CardType t) noexcept {
     switch (t) {
@@ -461,6 +467,14 @@ void MonitorTask(void* param) {
     uint32_t last_reads = 0;
     uint32_t last_writes = 0;
     uint32_t last_errs = 0;
+    TinyUsbDevice::EpDebug last_ep3{};
+    uint32_t last_ep3_reset = 0;
+    uint32_t last_resets = 0;
+    uint32_t last_disconnects = 0;
+    uint32_t last_suspends = 0;
+    uint32_t last_resumes = 0;
+    uint32_t stall_ticks = 0;
+    bool stall_dumped = false;
     uint32_t ticks = 0;
 
     for (;;) {
@@ -471,19 +485,125 @@ void MonitorTask(void* param) {
             const uint32_t r = g_read_blocks;
             const uint32_t w = g_write_blocks;
             const uint32_t e = g_io_errors;
+            const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
+            const auto ep3 = TinyUsbDevice::GetEpDebug(PortId::kUsb0, 3u);
+            if (s.bus_resets != last_resets || s.bus_disconnects != last_disconnects ||
+                s.bus_suspends != last_suspends || s.bus_resumes != last_resumes) {
+                last_resets = s.bus_resets;
+                last_disconnects = s.bus_disconnects;
+                last_suspends = s.bus_suspends;
+                last_resumes = s.bus_resumes;
+                LOG_I(kTag, "USB0 bus counters: reset=%lu disconnect=%lu suspend=%lu resume=%lu",
+                      static_cast<unsigned long>(last_resets),
+                      static_cast<unsigned long>(last_disconnects),
+                      static_cast<unsigned long>(last_suspends),
+                      static_cast<unsigned long>(last_resumes));
+            }
             if (r != last_reads || w != last_writes || e != last_errs) {
                 last_reads = r;
                 last_writes = w;
                 last_errs = e;
-                const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
                 LOG_I(kTag,
-                      "MSC stats: rd=%lu blks wr=%lu blks err=%lu (IRQs=%lu xfers=%lu)",
+                      "MSC stats: rd=%lu blks wr=%lu blks err=%lu (IRQs=%lu xfers=%lu) "
+                      "writes=%lu max_write=%lu ms",
                       static_cast<unsigned long>(r),
                       static_cast<unsigned long>(w),
                       static_cast<unsigned long>(e),
                       static_cast<unsigned long>(s.irq_count),
-                      static_cast<unsigned long>(s.xfer_completed));
+                      static_cast<unsigned long>(s.xfer_completed),
+                      static_cast<unsigned long>(g_write_calls),
+                      static_cast<unsigned long>(g_max_write_ms));
+                LOG_I(kTag, "MSC RX: park=%lu release=%lu unexpected=%lu overflow=%lu",
+                      static_cast<unsigned long>(ep3.rx_parked),
+                      static_cast<unsigned long>(ep3.rx_released),
+                      static_cast<unsigned long>(ep3.rx_unexpected_release),
+                      static_cast<unsigned long>(ep3.rx_overflows));
             }
+
+            if (g_write_in_progress &&
+                HAL::USB::NowMs() - g_write_started_ms >= 2000u) {
+                LOG_W(kTag, "MMC0 WRITE10 still busy after %lu ms",
+                      static_cast<unsigned long>(HAL::USB::NowMs() - g_write_started_ms));
+            }
+
+            // Detect lack of progress on EP3, independently of unrelated CDC interrupts.
+            const bool mid_xfer =
+                ep3.in_active || (ep3.out_active && ep3.out_total > 31u);
+            const bool no_progress = ep3.rx_packets == last_ep3.rx_packets &&
+                                     ep3.in_xferred == last_ep3.in_xferred &&
+                                     ep3.in_total == last_ep3.in_total &&
+                                     ep3.in_active == last_ep3.in_active &&
+                                     ep3.out_xferred == last_ep3.out_xferred &&
+                                     ep3.out_total == last_ep3.out_total &&
+                                     ep3.out_active == last_ep3.out_active &&
+                                     s.bus_resets == last_ep3_reset;
+            if (mid_xfer && no_progress) {
+                if (++stall_ticks >= 2u && !stall_dumped) {
+                    stall_dumped = true;
+                    LOG_W(kTag,
+                          "EP3 stall diag: TXCSR=%04X RXCSR=%04X RXCNT=%u TXE=%04X RXE=%04X "
+                          "EN0=%08lX RAW0=%08lX IN(%u:%u/%u) OUT(%u:%u/%u)",
+                          unsigned(ep3.txcsr),
+                          unsigned(ep3.rxcsr),
+                          unsigned(ep3.rxcount),
+                          unsigned(ep3.intrtxe),
+                          unsigned(ep3.intrrxe),
+                          static_cast<unsigned long>(ep3.irq_en0),
+                          static_cast<unsigned long>(ep3.irq_raw0),
+                          unsigned(ep3.in_active),
+                          unsigned(ep3.in_xferred),
+                          unsigned(ep3.in_total),
+                          unsigned(ep3.out_active),
+                          unsigned(ep3.out_xferred),
+                          unsigned(ep3.out_total));
+                    LOG_W(kTag,
+                          "EP3 RX: parked=%u park=%lu release=%lu unexpected=%lu overflow=%lu "
+                          "frame=%u DEVCTL=%02X POWER=%02X DPBDIS=%04X RAW1=%08lX "
+                          "DCDerr=%lu SD_busy=%u",
+                          unsigned(ep3.rx_consumed),
+                          static_cast<unsigned long>(ep3.rx_parked),
+                          static_cast<unsigned long>(ep3.rx_released),
+                          static_cast<unsigned long>(ep3.rx_unexpected_release),
+                          static_cast<unsigned long>(ep3.rx_overflows),
+                          unsigned(ep3.frame), unsigned(ep3.devctl), unsigned(ep3.power),
+                          unsigned(ep3.rx_dpb_disable), static_cast<unsigned long>(ep3.irq_raw1),
+                          static_cast<unsigned long>(s.xfer_errors), unsigned(g_write_in_progress));
+                    LOG_W(kTag,
+                          "EP3 CBW: op=%02X dir=%02X lba=%lu blks=%u len=%lu rx_done=%lu+%u "
+                          "(pkts=%lu holds=%lu drn=%lu short=%lu empty=%lu)",
+                          unsigned(ep3.last_cbw_cmd),
+                          unsigned(ep3.last_cbw_dir),
+                          static_cast<unsigned long>(ep3.last_cbw_lba),
+                          unsigned(ep3.last_cbw_blocks),
+                          static_cast<unsigned long>(ep3.last_cbw_len),
+                          static_cast<unsigned long>(ep3.cbw_out_bytes),
+                          unsigned(ep3.out_xferred),
+                          static_cast<unsigned long>(ep3.rx_packets),
+                          static_cast<unsigned long>(ep3.rx_deferred_holds),
+                          static_cast<unsigned long>(ep3.rx_task_drains),
+                          static_cast<unsigned long>(ep3.rx_short_pkts),
+                          static_cast<unsigned long>(ep3.rx_spurious_irqs));
+                    TinyUsbDevice::TraceEntry tr[TinyUsbDevice::kTraceCapacity]{};
+                    const size_t ntr = TinyUsbDevice::CopyRecentTrace(
+                        PortId::kUsb0, tr, TinyUsbDevice::kTraceCapacity);
+                    for (size_t i = 0; i < ntr; ++i) {
+                        LOG_W(kTag,
+                              "  tr[%02u] t=%lu %s csr=%04X cnt=%u xfer=%u/%u",
+                              unsigned(i),
+                              static_cast<unsigned long>(tr[i].time_ms),
+                              TinyUsbDevice::TraceKindName(tr[i].kind),
+                              unsigned(tr[i].csr),
+                              unsigned(tr[i].count),
+                              unsigned(tr[i].xferred),
+                              unsigned(tr[i].total));
+                    }
+                }
+            } else {
+                stall_ticks = 0;
+                stall_dumped = false;
+            }
+            last_ep3 = ep3;
+            last_ep3_reset = s.bus_resets;
         }
     }
 }
@@ -668,9 +788,15 @@ int32_t tud_msc_write10_cb(uint8_t lun,
     (void)lun;
     const ScopedSdLock lock;
     if (!lock.locked() || !g_sd_ready || g_ejected || g_read_only) {
+        LOG_W(kTag,
+              "WRITE10 rejected (lock=%u ready=%u ej=%u ro=%u)",
+              unsigned(lock.locked()),
+              unsigned(g_sd_ready),
+              unsigned(g_ejected),
+              unsigned(g_read_only));
         return TUD_MSC_RET_ERROR;
     }
-    if (offset != 0u || (bufsize % BLOCK_SIZE) != 0u) {
+    if (bufsize == 0u || offset != 0u || (bufsize % BLOCK_SIZE) != 0u) {
         LOG_W(kTag, "Unaligned WRITE10 lba=%lu off=%lu len=%lu",
               static_cast<unsigned long>(lba),
               static_cast<unsigned long>(offset),
@@ -683,7 +809,15 @@ int32_t tud_msc_write10_cb(uint8_t lun,
         return TUD_MSC_RET_ERROR;
     }
 
+    g_write_started_ms = HAL::USB::NowMs();
+    g_write_in_progress = true;
+    ++g_write_calls;
     const Status st = g_sd_card.write_blocks(lba, buffer, nblocks);
+    const uint32_t elapsed = HAL::USB::NowMs() - g_write_started_ms;
+    g_write_in_progress = false;
+    if (elapsed > g_max_write_ms) {
+        g_max_write_ms = elapsed;
+    }
     if (st != Status::OK) {
         ++g_io_errors;
         LOG_E(kTag, "SD WRITE10 failed lba=%lu n=%lu (%s)",

@@ -68,13 +68,9 @@ inline void per_pll_init() {
     wkup.CLKMODE_DPLL_PER.b.DPLL_EN = PER_MNBYPASS;
     while (wkup.IDLEST_DPLL_PER.b.ST_MN_BYPASS == 0) {}
 
-    // configure divider and multipler
-    // DPLL_MULT = 960, DPLL_DIV = 23 (actual division factor is N+1)
-    // 24MHz*960/24 = 960MHz
-    wkup.CLKSEL_DPLL_PERIPH.reg = (960 << 8) | (23);
-
-    wkup.DIV_M2_DPLL_PER.b.DPLL_CLKOUT_DIV = 0x0;
-    wkup.DIV_M2_DPLL_PER.b.DPLL_CLKOUT_DIV |= 0x5;
+    // AM335x TRM 8.1.6.8.1 (Table 8-24): DPLL_SD_DIV = ceil(960 / 250) = 4
+    wkup.CLKSEL_DPLL_PERIPH.reg = (4u << 24) | (960u << 8) | 23u;
+    wkup.DIV_M2_DPLL_PER.b.DPLL_CLKOUT_DIV = 5u;
 
     // Lock dpll per and wait locking status
     wkup.CLKMODE_DPLL_PER.b.DPLL_EN = PER_LOCKMODE;

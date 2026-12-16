@@ -6,9 +6,7 @@
 #include "hal/MMCSD/MMCSD.hpp"
 
 namespace HAL::MMCSD {
-/*  Every SD card addresses its data in 512-byte units, whatever its CSD says about the
- *  read/write block length of the media itself.
- */
+/* Logical sector size exposed by the block API. */
 constexpr uint32_t BLOCK_SIZE = 512u;
 
 /*  Card families this driver can identify. */
@@ -17,7 +15,7 @@ enum class CardType : uint8_t {
     SD_V1,  // SD 1.x, byte addressed
     SD_V2,  // SD 2.0 standard capacity, byte addressed
     SD_HC,  // SDHC/SDXC, block addressed
-    MMC     // recognized but not driven by this layer
+    MMC     // sector-addressed eMMC with 512-byte user-area sectors
 };
 
 /*  Card identification and data transfer on top of one MMC/SD controller.
@@ -38,6 +36,13 @@ class Card {
      *  @return true when the card is selected and ready for read/write
      */
     [[nodiscard]] bool init(bool wide = true, uint32_t transfer_freq = TRANSFER_FREQ_HZ) noexcept;
+
+    /*  Identify a 3.3 V eMMC connected to an initialized controller. Sends the init
+     *  stream, starts in 1-bit mode, and selects the specified SDR width using CMD6.
+     *  Supports sector-addressed eMMC in the user area, at legacy speed (up to 26 MHz).
+     */
+    [[nodiscard]] bool init_emmc(e_BUS_WIDTH width = REGS::MMCHS::WIDTH_8BIT,
+                                 uint32_t transfer_freq = TRANSFER_FREQ_HZ) noexcept;
 
     /*  Read nblocks of BLOCK_SIZE bytes starting at block 'start'.
      *  'dst' may have any alignment: unaligned buffers go through an internal bounce buffer.
@@ -60,9 +65,12 @@ class Card {
 
     [[nodiscard]] bool is_initialized() const noexcept { return m_initialized; }
     [[nodiscard]] CardType type() const noexcept { return m_type; }
-    [[nodiscard]] bool is_high_capacity() const noexcept { return m_type == CardType::SD_HC; }
+    [[nodiscard]] bool is_high_capacity() const noexcept {
+        return m_type == CardType::SD_HC || m_type == CardType::MMC;
+    }
     [[nodiscard]] uint16_t rca() const noexcept { return m_rca; }
     [[nodiscard]] uint32_t block_count() const noexcept { return m_block_count; }
+    [[nodiscard]] uint8_t ext_csd_revision() const noexcept { return m_ext_csd_revision; }
     [[nodiscard]] uint64_t capacity_bytes() const noexcept {
         return static_cast<uint64_t>(m_block_count) * BLOCK_SIZE;
     }
@@ -82,6 +90,7 @@ class Card {
     CardType m_type{CardType::UNKNOWN};
     uint16_t m_rca{0u};
     uint32_t m_block_count{0u};
+    uint8_t m_ext_csd_revision{0u};
     bool m_initialized{false};
 
     uint32_t m_cid[REGS::MMCHS::RESPONSE_WORDS]{};
@@ -96,10 +105,15 @@ class Card {
     [[nodiscard]] bool m_go_idle() noexcept;
     [[nodiscard]] bool m_send_if_cond(bool& v2) noexcept;
     [[nodiscard]] bool m_send_op_cond(bool v2) noexcept;
+    [[nodiscard]] bool m_send_emmc_op_cond() noexcept;
     [[nodiscard]] bool m_read_cid_and_rca() noexcept;
     [[nodiscard]] bool m_read_csd() noexcept;
     [[nodiscard]] bool m_select() noexcept;
     [[nodiscard]] bool m_set_bus_width_4() noexcept;
+    [[nodiscard]] bool m_read_ext_csd(uint32_t& sectors, uint8_t& revision) noexcept;
+    [[nodiscard]] bool m_set_emmc_bus_width(e_BUS_WIDTH width) noexcept;
+    [[nodiscard]] bool m_init_emmc(e_BUS_WIDTH width, uint32_t transfer_freq) noexcept;
+    void m_clear_identification() noexcept;
     void m_decode_csd() noexcept;
 
     /*  Translate a block index into the argument of a read/write command:

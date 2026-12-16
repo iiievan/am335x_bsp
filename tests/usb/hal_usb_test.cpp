@@ -59,21 +59,23 @@ static void TestFifoAllocator32KiB() {
     assert(a1.byte_offset() == 64u);
     assert(a1.total_bytes() == 8u);
 
-    // Allocate 512-byte double-buffered Bulk pipe -> 1024 bytes (128 blocks, SZ=6, DPB=1)
+    // Allocate 512-byte double-buffered Bulk pipe -> 1024 bytes (128 blocks, aligned to block 128)
     const auto a2 = alloc.Allocate(512, true);
     assert(a2.valid());
-    assert(a2.start_block == 9u);
+    assert(a2.start_block == 128u);
+    assert((a2.byte_offset() % 1024u) == 0u);
     assert(a2.block_count == 128u);
     assert(a2.size_code == 6u);
     assert(a2.EncodeSizeReg().b.SZ == 6u);
     assert(a2.EncodeSizeReg().b.DPB == 1u);
-    assert(a2.EncodeAddrReg().b.ADDR == 9u);
+    assert(a2.EncodeAddrReg().b.ADDR == 128u);
 
-    // Allocate well beyond StarterWare's old 4 KiB limit (3 x 8192B = 24 KiB)
+    // Allocate well beyond StarterWare's old 4 KiB limit (3 x 8192B = 24 KiB, aligned to 8 KiB)
     const auto b1 = alloc.Allocate(4096, true);
     const auto b2 = alloc.Allocate(4096, true);
     const auto b3 = alloc.Allocate(4096, true);
     assert(b1.valid() && b2.valid() && b3.valid());
+    assert((b1.byte_offset() % 8192u) == 0u);
     assert(b3.byte_offset() + b3.total_bytes() <= 32'768u);
     assert(b3.byte_offset() > 4096u);
 

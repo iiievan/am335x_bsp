@@ -10,23 +10,42 @@ constexpr uint32_t OCR_HCS = BIT(30);   // host supports high capacity
 constexpr uint32_t OCR_CCS = BIT(30);   // card is high capacity (in the answer)
 constexpr uint32_t OCR_BUSY = BIT(31);  // cleared while the card is still powering up
 
+constexpr uint32_t MMC_OCR_ACCESS_MODE = 0x3u << 29;
+constexpr uint32_t MMC_OCR_SECTOR_MODE = 0x2u << 29;
+constexpr uint32_t MMC_OCR_3V3 = BIT(20) | BIT(21);  // The 3.2–3.4 V windows.
+
 /*  Check pattern and voltage code carried by CMD8 / answered in R7. */
 constexpr uint32_t IF_COND_VOLT_2V7_3V6 = 0x1u << 8;
 constexpr uint32_t IF_COND_PATTERN = 0xAAu;
 
 /*  Card status bits of an R1 response. */
-constexpr uint32_t R1_ERROR_MASK = 0xFDF98000u;  // every error bit of the card status
+constexpr uint32_t R1_ERROR_MASK = 0xFDF98000u;               // every error bit of the card status
+constexpr uint32_t MMC_R1_ERROR_MASK = 0xFFF98000u | BIT(7);  // Includes SWITCH_ERROR.
 constexpr uint32_t R1_CURRENT_STATE = 0xFu << 9;
 constexpr uint32_t R1_STATE_SHIFT = 9u;
 constexpr uint32_t R1_READY_FOR_DATA = BIT(8);
 
 constexpr uint32_t CARD_STATE_PRG = 7u;
+constexpr uint32_t CARD_STATE_TRAN = 4u;
 
 /*  ACMD41 may take up to one second; the loop below is bounded instead by iterations. */
 constexpr uint32_t OP_COND_RETRY_MAX = 0x4000u;
 
 /*  Argument of ACMD6 selecting the 4-bit bus. */
 constexpr uint32_t BUS_WIDTH_4BIT_ARG = 0x2u;
+
+/* eMMC EXT_CSD byte offsets and SDR switch values (JESD84-B51). */
+constexpr uint16_t EXT_CSD_DATA_SECTOR_SIZE = 61u;
+constexpr uint16_t EXT_CSD_PARTITION_CONFIG = 179u;
+constexpr uint16_t EXT_CSD_BUS_WIDTH = 183u;
+constexpr uint16_t EXT_CSD_REV = 192u;
+constexpr uint16_t EXT_CSD_SEC_COUNT = 212u;
+constexpr uint32_t MMC_SWITCH_WRITE_BYTE = 3u << 24;
+constexpr uint32_t MMC_WIDTH_4 = 1u;
+constexpr uint32_t MMC_WIDTH_8 = 2u;
+constexpr uint16_t MMC_RCA = 1u;
+constexpr uint32_t MMC_LEGACY_MAX_HZ = 26'000'000u;
+constexpr uint32_t MAX_TRANSFER_BLOCKS = 0xFFFFu;  // SD_BLK.NBLK
 
 /*  Crude busy wait used between the polling rounds of ACMD41.
  *  This layer owns no timer, so the delay is expressed in loop iterations.
@@ -122,14 +141,43 @@ bool Card::m_send_op_cond(const bool v2) noexcept {
     return false;
 }
 
+bool Card::m_send_emmc_op_cond() noexcept {
+    // First read OCR without making the device commit to the offered voltage.
+    if (m_host.send_command(Command::unchecked(CMD1_ACMD1, 0u, RSP_48BIT)) != Status::OK)
+        return false;
+    const uint32_t voltage = m_host.response_get_r1() & MMC_OCR_3V3;
+    if (voltage == 0u) return false;
+
+    const Command cmd = Command::unchecked(CMD1_ACMD1, voltage | MMC_OCR_SECTOR_MODE, RSP_48BIT);
+    for (uint32_t retry = OP_COND_RETRY_MAX; retry != 0u; --retry) {
+        if (m_host.send_command(cmd) != Status::OK) return false;
+        const uint32_t ocr = m_host.response_get_r1();
+        if ((ocr & OCR_BUSY) != 0u) {
+            return (ocr & MMC_OCR_ACCESS_MODE) == MMC_OCR_SECTOR_MODE && (ocr & voltage) != 0u;
+        }
+        short_delay();
+    }
+    return false;
+}
+
 /**
- * @brief   CMD2 then CMD3 - fetch the card identification and get a relative card address
+ * @brief   CMD2 then CMD3 - fetch the card identification and set a relative card address
  **/
 bool Card::m_read_cid_and_rca() noexcept {
     if (m_host.send_command(Command::simple(CMD2_ACMD2, 0u, RSP_136BIT)) != Status::OK)
         return false;
 
     m_host.response_get(m_cid);
+
+    if (m_type == CardType::MMC) {
+        const Command cmd =
+            Command::simple(CMD3_ACMD3, static_cast<uint32_t>(MMC_RCA) << 16, RSP_48BIT);
+        if (m_host.send_command(cmd) != Status::OK ||
+            (m_host.response_get_r1() & MMC_R1_ERROR_MASK) != 0u)
+            return false;
+        m_rca = MMC_RCA;
+        return true;
+    }
 
     if (m_host.send_command(Command::simple(CMD3_ACMD3, 0u, RSP_48BIT)) != Status::OK) return false;
 
@@ -148,6 +196,7 @@ bool Card::m_read_csd() noexcept {
     if (m_host.send_command(cmd) != Status::OK) return false;
 
     m_host.response_get(m_csd);
+    if (m_type == CardType::MMC) return true;  // Capacity comes from EXT_CSD.
     m_decode_csd();
 
     return m_block_count != 0u;
@@ -192,7 +241,8 @@ bool Card::m_select() noexcept {
     const Command cmd =
         Command::simple(CMD7_ACMD7, static_cast<uint32_t>(m_rca) << 16, RSP_48BIT_BUSY);
 
-    return m_host.send_command(cmd) == Status::OK;
+    return m_host.send_command(cmd) == Status::OK &&
+           (m_type != CardType::MMC || (m_host.response_get_r1() & MMC_R1_ERROR_MASK) == 0u);
 }
 
 /**
@@ -211,6 +261,14 @@ bool Card::m_set_bus_width_4() noexcept {
     return true;
 }
 
+void Card::m_clear_identification() noexcept {
+    m_type = CardType::UNKNOWN;
+    m_rca = 0u;
+    m_block_count = 0u;
+    m_ext_csd_revision = 0u;
+    m_initialized = false;
+}
+
 /**
  * @brief   Run the whole card identification sequence
  *
@@ -221,10 +279,7 @@ bool Card::m_set_bus_width_4() noexcept {
  *          frequency, and the 80-clock initialization stream must already have been sent.
  **/
 bool Card::init(const bool wide, const uint32_t transfer_freq) noexcept {
-    m_type = CardType::UNKNOWN;
-    m_rca = 0u;
-    m_block_count = 0u;
-    m_initialized = false;
+    m_clear_identification();
 
     if (!m_go_idle()) return false;
 
@@ -257,6 +312,75 @@ bool Card::init(const bool wide, const uint32_t transfer_freq) noexcept {
     return true;
 }
 
+bool Card::m_read_ext_csd(uint32_t& sectors, uint8_t& revision) noexcept {
+    m_host.blk_len_set(BLOCK_SIZE);
+    // Unlike SD SEND_IF_COND, eMMC CMD8 returns an R1 and a 512-byte data block.
+    const Command cmd = Command::transfer(CMD8_ACMD8, 0u, true, 1u);
+    if (m_host.send_command(cmd) != Status::OK ||
+        (m_host.response_get_r1() & MMC_R1_ERROR_MASK) != 0u ||
+        m_host.data_read(m_bounce, BLOCK_SIZE) != Status::OK ||
+        m_host.wait_transfer_complete() != Status::OK) {
+        (void)m_host.lines_reset(RESET_DAT_LINE);
+        return false;
+    }
+
+    // Restrict this block API to the user area and to 512-byte logical sectors.
+    if ((m_bounce[EXT_CSD_PARTITION_CONFIG] & 0x7u) != 0u ||
+        m_bounce[EXT_CSD_DATA_SECTOR_SIZE] != 0u)
+        return false;
+    const auto* count = m_bounce + EXT_CSD_SEC_COUNT;
+    sectors = uint32_t{count[0]} | (uint32_t{count[1]} << 8) | (uint32_t{count[2]} << 16) |
+              (uint32_t{count[3]} << 24);
+    revision = m_bounce[EXT_CSD_REV];
+    return sectors != 0u;
+}
+
+bool Card::m_set_emmc_bus_width(e_BUS_WIDTH width) noexcept {
+    const uint32_t value = width == WIDTH_8BIT ? MMC_WIDTH_8 : MMC_WIDTH_4;
+    const uint32_t arg = MMC_SWITCH_WRITE_BYTE | (uint32_t{EXT_CSD_BUS_WIDTH} << 16) | (value << 8);
+    if (m_host.send_command(Command::simple(CMD6_ACMD6, arg, RSP_48BIT_BUSY), XFER_RETRY_MAX) !=
+            Status::OK ||
+        (m_host.response_get_r1() & MMC_R1_ERROR_MASK) != 0u || wait_ready() != Status::OK)
+        return false;
+
+    m_host.bus_width_set(width);
+    uint32_t sectors = 0u;
+    uint8_t revision = 0u;
+    return m_read_ext_csd(sectors, revision) && sectors == m_block_count &&
+           revision == m_ext_csd_revision;
+}
+
+bool Card::m_init_emmc(e_BUS_WIDTH width, const uint32_t transfer_freq) noexcept {
+    m_host.bus_width_set(WIDTH_1BIT);
+    m_host.high_speed_enable(false);
+    if (!m_host.bus_freq_set(INPUT_FREQ_HZ, INIT_FREQ_HZ)) return false;
+
+    m_host.open_drain_enable(true);
+    const bool identified =
+        m_host.init_stream_send() && m_go_idle() && m_send_emmc_op_cond() && m_read_cid_and_rca();
+    m_host.open_drain_enable(false);
+    if (!identified || !m_read_csd() || !m_select() || wait_ready() != Status::OK) return false;
+    if (!m_read_ext_csd(m_block_count, m_ext_csd_revision)) return false;
+    if (width != WIDTH_1BIT && !m_set_emmc_bus_width(width)) return false;
+
+    return m_host.bus_freq_set(INPUT_FREQ_HZ, transfer_freq);
+}
+
+bool Card::init_emmc(e_BUS_WIDTH width, const uint32_t transfer_freq) noexcept {
+    m_clear_identification();
+    if ((width != WIDTH_1BIT && width != WIDTH_4BIT && width != WIDTH_8BIT) ||
+        transfer_freq == 0u || transfer_freq > MMC_LEGACY_MAX_HZ)
+        return false;
+
+    m_type = CardType::MMC;
+    if (!m_init_emmc(width, transfer_freq)) {
+        m_clear_identification();
+        return false;
+    }
+    m_initialized = true;
+    return true;
+}
+
 /**
  * @brief   CMD13 - poll the card status until it leaves the programming state
  **/
@@ -273,11 +397,13 @@ Status Card::wait_ready(uint32_t retry) noexcept {
 
         const uint32_t status = m_host.response_get_r1();
 
-        if ((status & R1_ERROR_MASK) != 0u) return Status::CARD_ERROR;
+        const bool emmc = m_type == CardType::MMC;
+        if ((status & (emmc ? MMC_R1_ERROR_MASK : R1_ERROR_MASK)) != 0u) return Status::CARD_ERROR;
 
         const uint32_t state = (status & R1_CURRENT_STATE) >> R1_STATE_SHIFT;
 
-        if ((state != CARD_STATE_PRG) && ((status & R1_READY_FOR_DATA) != 0u)) return Status::OK;
+        const bool transfer = emmc ? state == CARD_STATE_TRAN : state != CARD_STATE_PRG;
+        if (transfer && (status & R1_READY_FOR_DATA) != 0u) return Status::OK;
     }
 
     return Status::TIMEOUT;
@@ -298,7 +424,8 @@ Status Card::read_blocks(const uint32_t start,
                          const uint32_t ready_polls) noexcept {
     if (!m_initialized) return Status::NOT_INITIALIZED;
 
-    if ((dst == nullptr) || (nblocks == 0u)) return Status::BAD_ARGUMENT;
+    if (dst == nullptr || nblocks == 0u || nblocks > MAX_TRANSFER_BLOCKS)
+        return Status::BAD_ARGUMENT;
 
     if ((m_block_count != 0u) && ((start > m_block_count) || (nblocks > (m_block_count - start))))
         return Status::BAD_ARGUMENT;
@@ -316,6 +443,10 @@ Status Card::read_blocks(const uint32_t start,
                                                               nblocks));
 
     if (sent != Status::OK) return sent;
+    if (m_type == CardType::MMC && (m_host.response_get_r1() & MMC_R1_ERROR_MASK) != 0u) {
+        (void)m_host.lines_reset(RESET_DAT_LINE);
+        return Status::CARD_ERROR;
+    }
 
     const bool aligned = is_word_aligned(dst);
 
@@ -348,7 +479,8 @@ Status Card::write_blocks(const uint32_t start,
                           const uint32_t nblocks) noexcept {
     if (!m_initialized) return Status::NOT_INITIALIZED;
 
-    if ((src == nullptr) || (nblocks == 0u)) return Status::BAD_ARGUMENT;
+    if (src == nullptr || nblocks == 0u || nblocks > MAX_TRANSFER_BLOCKS)
+        return Status::BAD_ARGUMENT;
 
     if ((m_block_count != 0u) && ((start > m_block_count) || (nblocks > (m_block_count - start))))
         return Status::BAD_ARGUMENT;
@@ -366,6 +498,10 @@ Status Card::write_blocks(const uint32_t start,
                                                               nblocks));
 
     if (sent != Status::OK) return sent;
+    if (m_type == CardType::MMC && (m_host.response_get_r1() & MMC_R1_ERROR_MASK) != 0u) {
+        (void)m_host.lines_reset(RESET_DAT_LINE);
+        return Status::CARD_ERROR;
+    }
 
     const bool aligned = is_word_aligned(src);
 

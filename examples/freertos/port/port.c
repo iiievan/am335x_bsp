@@ -267,31 +267,35 @@ void vPortTaskUsesFPU(void) {
 /*-----------------------------------------------------------*/
 
 void vPortClearInterruptMask(uint32_t ulNewMaskValue) {
-    if ((ulNewMaskValue == pdFALSE) && (ulPortInterruptNesting == 0)) {
-        portCLEAR_INTERRUPT_MASK();
+    if (ulNewMaskValue == pdFALSE) {
+        if (ulPortInterruptNesting == 0) {
+            portCLEAR_INTERRUPT_MASK();
+        } else {
+            /* Внутри ISR (CPSR.I == 1): вернуть порог AINTC = 0xFF, не открывая CPSIE i раньше времени */
+            IntPriorityThresholdSet(portUNMASK_VALUE);
+            __asm volatile("DSB \n ISB");
+        }
     }
 }
-/*-----------------------------------------------------------*/
 
+/*-----------------------------------------------------------*/
 uint32_t ulPortSetInterruptMask(void) {
     uint32_t ulReturn;
-
-    /* Save current interrupt state */
     uint32_t current_threshold = IntPriorityThresholdGet();
 
     if ((uint32_t)configMAX_API_CALL_INTERRUPT_PRIORITY == current_threshold) {
-        /* Interrupts were already masked. */
         ulReturn = pdTRUE;
     } else {
         ulReturn = pdFALSE;
-
-        /* Mask interrupts */
+        uint32_t cpsr;
+        __asm volatile("MRS %0, CPSR" : "=r"(cpsr));
         cpu_irq_disable();
         IntPriorityThresholdSet((uint32_t)(configMAX_API_CALL_INTERRUPT_PRIORITY));
         __asm volatile("DSB \n ISB");
-        cpu_irq_enable();
+        if ((cpsr & portINTERRUPT_ENABLE_BIT) == 0UL) {
+            cpu_irq_enable();
+        }
     }
-
     return ulReturn;
 }
 /*-----------------------------------------------------------*/

@@ -108,6 +108,7 @@ struct Config {
     e_DTO data_timeout{REGS::MMCHS::DTO_TCF_2_27};
     uint32_t bus_freq_hz{INIT_FREQ_HZ};
     bool high_speed{false};
+    bool non_removable{false};
 };
 
 /*  Register context saved/restored around a power transition.
@@ -144,6 +145,7 @@ class mmcsd_base {
     /// <--- Card presence ---> ///
     [[nodiscard]] bool is_card_inserted() const noexcept;
     [[nodiscard]] bool is_card_write_protected() const noexcept;
+    void force_card_present() noexcept;
 
     /// <--- Capabilities ---> ///
     [[nodiscard]] bool is_high_speed_supported() const noexcept;
@@ -159,6 +161,7 @@ class mmcsd_base {
 
     /// <--- Bus setup ---> ///
     void bus_width_set(e_BUS_WIDTH width) noexcept;
+    void open_drain_enable(bool on) noexcept;
     void bus_volt_set(e_SDVS volt) noexcept;
     [[nodiscard]] bool bus_power(bool on) noexcept;
     void high_speed_enable(bool on) noexcept;
@@ -228,7 +231,7 @@ class mmcsd : public mmcsd_base {
 
         deinit();
 
-        derived().run_clocks();
+        if (!derived().run_clocks()) return false;
         derived().init_pins();
 
         if (!soft_reset()) return false;
@@ -239,6 +242,7 @@ class mmcsd : public mmcsd_base {
         /* Advertise the voltages the board can actually supply before powering the bus. */
         supported_volt_set(CAPA_VOLT_3V0 | CAPA_VOLT_3V3);
 
+        if (cfg.non_removable) force_card_present();
         bus_volt_set(cfg.bus_voltage);
 
         if (!bus_power(true)) return false;
@@ -247,7 +251,12 @@ class mmcsd : public mmcsd_base {
         high_speed_enable(cfg.high_speed && is_high_speed_supported());
         data_timeout_set(cfg.data_timeout);
 
-        if (!bus_freq_set(INPUT_FREQ_HZ, cfg.bus_freq_hz)) return false;
+        if (!bus_freq_set(INPUT_FREQ_HZ, cfg.bus_freq_hz)) {
+            card_clock_enable(false);
+            (void)int_clock(false);
+            (void)bus_power(false);
+            return false;
+        }
 
         /* Reflect every event in SD_STAT, but leave the interrupt line masked: this driver polls.
          */
@@ -283,11 +292,29 @@ class mmcsd0_t : public mmcsd<mmcsd0_t, REGS::MMCHS::AM335x_MMCHS_0_BASE, REGS::
     using Base = mmcsd<mmcsd0_t, REGS::MMCHS::AM335x_MMCHS_0_BASE, REGS::INTC::MMCSD0INT>;
     friend Base;
 
-    static void run_clocks() noexcept;
+    [[nodiscard]] static bool run_clocks() noexcept;
     static void init_pins() noexcept;
 
    public:
     mmcsd0_t() noexcept = default;
+};
+
+/* MMC1 of the BeagleBone Black: soldered, 3.3 V eMMC on GPMC_AD[7:0] and CSn1/2. */
+class mmcsd1_t : public mmcsd<mmcsd1_t, REGS::MMCHS::AM335x_MMCHS_1_BASE, REGS::INTC::MMCSD1INT> {
+    using Base = mmcsd<mmcsd1_t, REGS::MMCHS::AM335x_MMCHS_1_BASE, REGS::INTC::MMCSD1INT>;
+    friend Base;
+
+    [[nodiscard]] static bool run_clocks() noexcept;
+    static void init_pins() noexcept;
+
+   public:
+    mmcsd1_t() noexcept = default;
+
+    // There is no SDCD input on the soldered device.
+    [[nodiscard]] bool init(Config cfg = Config{REGS::MMCHS::VS_3_3V}) noexcept {
+        cfg.non_removable = true;
+        return Base::init(cfg);
+    }
 };
 
 }  // namespace HAL::MMCSD

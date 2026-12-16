@@ -36,6 +36,7 @@ extern "C" {
 // Device stack configuration
 #define CFG_TUD_ENABLED           1
 #define CFG_TUD_ENDPOINT0_SIZE    64
+#define CFG_TUD_TASK_QUEUE_SZ     32
 
 // Composite Device classes: CDC ACM Virtual COM Port + MSC Mass Storage (microSD)
 #define CFG_TUD_CDC               1
@@ -49,8 +50,11 @@ extern "C" {
 #define CFG_TUD_CDC_TX_BUFSIZE    512
 #define CFG_TUD_CDC_EP_BUFSIZE    512
 
-// MSC SCSI transfer buffer: 4 KiB (8 x 512B SD sectors) for multi-block CMD18/CMD25
-#define CFG_TUD_MSC_EP_BUFSIZE    4096
+// MSC I/O chunk (not the hardware endpoint packet size). Keep a whole number of sectors.
+#ifndef AM335X_USB0_MSC_BUFFER_SIZE
+#define AM335X_USB0_MSC_BUFFER_SIZE 4096
+#endif
+#define CFG_TUD_MSC_EP_BUFSIZE    AM335X_USB0_MSC_BUFFER_SIZE
 
 #ifdef __cplusplus
 }

@@ -16,11 +16,14 @@ constexpr uint32_t SYSSTATUS_RESETDONE = BIT(0);
  */
 constexpr uint32_t SYSCONFIG_MASK = BIT(0) | BIT(2) | (0x3u << 3) | (0x3u << 8);
 
+constexpr uint32_t CON_OD = BIT(0);
 constexpr uint32_t CON_DW8 = BIT(5);
 constexpr uint32_t CON_INIT = BIT(1);
 
 constexpr uint32_t HCTL_DTW = BIT(1);
 constexpr uint32_t HCTL_HSPE = BIT(2);
+constexpr uint32_t HCTL_CDTL = BIT(6);
+constexpr uint32_t HCTL_CDSS = BIT(7);
 constexpr uint32_t HCTL_SDBP = BIT(8);
 constexpr uint32_t HCTL_SDVS = 0x7u << 9;
 
@@ -58,6 +61,15 @@ constexpr uint32_t CLKD_MAX = 1023u;
 /*  Error groups used to turn SD_STAT into a Status. */
 constexpr uint32_t CMD_ERR_MASK = EVENT_ERR_CMD_CRC | EVENT_ERR_CMD_EB | EVENT_ERR_CMD_INDX;
 constexpr uint32_t DATA_ERR_MASK = EVENT_ERR_DATA_CRC | EVENT_ERR_DATA_EB;
+
+bool enable_module_clock(volatile REGS::PRCM::CM_CLKCTRL_reg_t& clock) noexcept {
+    using namespace REGS::PRCM;
+    clock.b.MODULEMODE = MODULEMODE_ENABLE;
+    for (uint32_t retry = CLOCK_RETRY_MAX; retry != 0u; --retry) {
+        if (clock.b.MODULEMODE == MODULEMODE_ENABLE && clock.b.IDLEST == IDLEST_FUNC) return true;
+    }
+    return false;
+}
 }  // namespace
 
 /**
@@ -134,6 +146,11 @@ bool mmcsd_base::is_card_inserted() const noexcept {
  **/
 bool mmcsd_base::is_card_write_protected() const noexcept {
     return (m_instance.PSTATE.reg & PSTATE_WP) != 0u;
+}
+
+void mmcsd_base::force_card_present() noexcept {
+    // The soldered eMMC has no SDCD pin. Use the controller's software detect level.
+    m_instance.HCTL.reg |= HCTL_CDSS | HCTL_CDTL;
 }
 
 /**
@@ -272,6 +289,10 @@ void mmcsd_base::bus_width_set(const e_BUS_WIDTH width) noexcept {
             /* unsupported width - leave the controller untouched */
             break;
     }
+}
+
+void mmcsd_base::open_drain_enable(const bool on) noexcept {
+    m_instance.CON.reg = (m_instance.CON.reg & ~CON_OD) | (on ? CON_OD : 0u);
 }
 
 /**
@@ -654,17 +675,12 @@ void mmcsd_base::context_restore(const Context& ctx) noexcept {
 /**
  * @brief   Enable the functional and interface clocks of MMC0
  **/
-void mmcsd0_t::run_clocks() noexcept {
+bool mmcsd0_t::run_clocks() noexcept {
     using namespace REGS::PRCM;
 
     auto& per = *AM335x_CM_PER;
 
-    per.MMC0_CLKCTRL.b.MODULEMODE = MODULEMODE_ENABLE;
-    while (per.MMC0_CLKCTRL.b.MODULEMODE != MODULEMODE_ENABLE) {}
-    while (per.MMC0_CLKCTRL.b.IDLEST != IDLEST_FUNC) {}
-
-    per.L3_CLKCTRL.b.MODULEMODE = MODULEMODE_ENABLE;
-    while (per.L3_CLKCTRL.b.IDLEST != IDLEST_FUNC) {}
+    return enable_module_clock(per.L3_CLKCTRL) && enable_module_clock(per.MMC0_CLKCTRL);
 }
 
 /**
@@ -712,6 +728,41 @@ void mmcsd0_t::init_pins() noexcept {
 
     /* Card detect of the microSD slot is muxed onto SPI0_CS1 on the BeagleBone Black */
     pull_up_input(spi0_cs1, e_SPI0_CS1::mmc0_sdcd);
+}
+
+bool mmcsd1_t::run_clocks() noexcept {
+    using namespace REGS::PRCM;
+    auto& per = *AM335x_CM_PER;
+    per.L3S_CLKSTCTRL.b.CLKTRCTRL = SW_WKUP;
+    per.L4LS_CLKSTCTRL.b.CLKTRCTRL = SW_WKUP;
+    return enable_module_clock(per.L3_CLKCTRL) && enable_module_clock(per.L4LS_CLKCTRL) &&
+           enable_module_clock(per.MMC1_CLKCTRL);
+}
+
+void mmcsd1_t::init_pins() noexcept {
+    using namespace REGS::CONTROL_MODULE;
+    auto& pads = *AM335x_CONTROL_MODULE;
+
+    // BBB wires GPMC_AD0..7 in mode 1 and GPMC_CSn1/2 in mode 2.
+    // Enable the receiver on every signal, including CLK for its input feedback.
+    conf_module_pin_reg_t pad{};
+    pad.b.mode = PINMODE_1;
+    pad.b.puden = PULL_ENABLED;
+    pad.b.putypesel = PULL_UP;
+    pad.b.rxactive = INPUT_ENABLE;
+    pad.b.slewctrl = FAST;
+    pads.conf_gpmc_ad0.reg = pad.reg;
+    pads.conf_gpmc_ad1.reg = pad.reg;
+    pads.conf_gpmc_ad2.reg = pad.reg;
+    pads.conf_gpmc_ad3.reg = pad.reg;
+    pads.conf_gpmc_ad4.reg = pad.reg;
+    pads.conf_gpmc_ad5.reg = pad.reg;
+    pads.conf_gpmc_ad6.reg = pad.reg;
+    pads.conf_gpmc_ad7.reg = pad.reg;
+
+    pad.b.mode = PINMODE_2;
+    pads.conf_gpmc_csn1.reg = pad.reg;
+    pads.conf_gpmc_csn2.reg = pad.reg;
 }
 
 }  // namespace HAL::MMCSD

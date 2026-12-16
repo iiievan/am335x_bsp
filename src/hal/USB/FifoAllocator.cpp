@@ -38,8 +38,15 @@ FifoAllocation FifoAllocator::Allocate(uint16_t max_packet_bytes, bool double_bu
     const uint16_t needed_blocks =
         double_buffered ? static_cast<uint16_t>(single_blocks * 2u) : single_blocks;
 
-    // First-fit search in the sorted slot list starting immediately after EP0 (block 8).
-    uint16_t candidate = kEp0ReservedBlocks;
+    // Align start_block to needed_blocks (natural power-of-two FIFO alignment:
+    // e.g. 64B buffers on 0x40 boundaries, 512B buffers on 0x200 boundaries).
+    auto align_up = [](uint16_t value, uint16_t align) noexcept -> uint16_t {
+        const uint32_t mask = static_cast<uint32_t>(align) - 1u;
+        return static_cast<uint16_t>((static_cast<uint32_t>(value) + mask) & ~mask);
+    };
+
+    // First-fit aligned search in the sorted slot list starting after EP0 (block 8).
+    uint16_t candidate = align_up(kEp0ReservedBlocks, needed_blocks);
     size_t insert_pos = active_count_;
     for (size_t i = 0; i < active_count_; ++i) {
         if (slots_[i].start_block >= candidate &&
@@ -50,7 +57,7 @@ FifoAllocation FifoAllocator::Allocate(uint16_t max_packet_bytes, bool double_bu
         const uint16_t slot_end =
             static_cast<uint16_t>(slots_[i].start_block + slots_[i].block_count);
         if (slot_end > candidate) {
-            candidate = slot_end;
+            candidate = align_up(slot_end, needed_blocks);
         }
     }
 

@@ -470,9 +470,17 @@ bool mscd_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t 
 }
 
 bool mscd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t event, uint32_t xferred_bytes) {
-  (void) event;
-
   mscd_interface_t* p_msc = &_mscd_itf;
+
+  // AM335x BSP: Never pass failed DCD data to the block-write callback.
+  // A failed endpoint transfer invalidates the BOT phase; require Reset Recovery.
+  if (event != XFER_RESULT_SUCCESS) {
+    p_msc->pending_io = false;
+    p_msc->stage = MSC_STAGE_NEED_RESET;
+    usbd_edpt_stall(rhport, p_msc->ep_in);
+    usbd_edpt_stall(rhport, p_msc->ep_out);
+    return false;
+  }
   msc_cbw_t * p_cbw = &p_msc->cbw;
   msc_csw_t * p_csw = &p_msc->csw;
 

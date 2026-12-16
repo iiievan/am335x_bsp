@@ -84,10 +84,6 @@ extern "C" void vApplicationIRQHandler(void) {
             }
             break;
     }
-
-    // Очистить прерывание в INTC
-    volatile uint32_t* control = (volatile uint32_t*)0x48200048;
-    *control = 0x1;  // NEWIRQAGR
 }
 
 extern "C" void vApplicationStackOverflowHook(TaskHandle_t xTask, const char* pcTaskName) {

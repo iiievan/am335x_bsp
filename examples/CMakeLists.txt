@@ -85,6 +85,7 @@ if(TARGET am335x::log_rtt)
     add_subdirectory(uart_dma)
     add_subdirectory(uart_cli)
     add_subdirectory(sd_blocks)
+    add_subdirectory(emmc_probe)
     add_subdirectory(i2c_eeprom)
 
     # FatFs must be vendored under thirdparty/ff16. See sd_fatfs/README.md.

@@ -45,6 +45,12 @@
   ],
   "buildPresets": [
     {
+      "name": "emmc-probe-debug",
+      "displayName": "eMMC Probe (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_emmc_probe"]
+    },
+    {
       "name": "hdmi-mouse-debug",
       "displayName": "HDMI Mouse (Debug)",
       "configurePreset": "debug",
