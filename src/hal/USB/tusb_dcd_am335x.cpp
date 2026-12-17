@@ -35,10 +35,12 @@ using namespace REGS::USB;
 constexpr char kTag[] = "tusb_dcd";
 constexpr size_t kMaxLocalEps = 15;  // Local endpoints 1..15 (IN and OUT each).
 constexpr uint16_t kEp0Mps = CFG_TUD_ENDPOINT0_SIZE;
-#if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
-constexpr uint8_t kTraceEndpoint = 1u;  // MSC-only example.
+#if defined(AM335X_MSC_TRACE_EP)
+constexpr uint8_t kTraceEndpoint = AM335X_MSC_TRACE_EP;
+#elif defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
+constexpr uint8_t kTraceEndpoint = 1u;  // MSC-only example default.
 #else
-constexpr uint8_t kTraceEndpoint = 3u;  // CDC+MSC example.
+constexpr uint8_t kTraceEndpoint = 3u;  // CDC+MSC example default.
 #endif
 
 enum class Ep0DevState : uint8_t {

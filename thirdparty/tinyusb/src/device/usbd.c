@@ -41,7 +41,10 @@ extern void am335x_dcd_speed_ready(uint8_t rhport, uint8_t speed);
 
 #if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
 #include "msc_trace.h"
-static inline bool am335x_trace_ep(uint8_t ep) { return ep == 0x01u || ep == 0x81u; }
+#ifndef AM335X_MSC_TRACE_EP
+#define AM335X_MSC_TRACE_EP 1u
+#endif
+static inline bool am335x_trace_ep(uint8_t ep) { return (ep & 0x7Fu) == (AM335X_MSC_TRACE_EP & 0x7Fu); }
 #define USBD_MSC_DIAG(kind, ep, a, b, c, d) do { \
   if (am335x_trace_ep(ep)) am335x_msc_trace(kind, ep, a, b, c, d); \
 } while (0)

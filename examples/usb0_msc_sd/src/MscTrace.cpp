@@ -21,7 +21,10 @@ using HAL::USB::TinyUsbDevice;
 constexpr char kTag[] = "msc_trace";
 constexpr size_t kCapacity = 48;
 constexpr uint32_t kQuietMs = 2500;
-constexpr uint8_t kEndpoint = 1;
+#ifndef AM335X_MSC_TRACE_EP
+#define AM335X_MSC_TRACE_EP 1u
+#endif
+constexpr uint8_t kEndpoint = AM335X_MSC_TRACE_EP;
 
 struct Entry {
     uint32_t seq;
@@ -157,8 +160,8 @@ void PrintCapture() noexcept {
           static_cast<unsigned long>(report.tag), unsigned(report.op), unsigned(report.active),
           static_cast<unsigned long>(report.stats.bus_resets),
           static_cast<unsigned long>(report.stats.irq_count));
-    LOG_W(kTag, "EP1 TXCSR=%04X RXCSR=%04X RXCOUNT=%u IN=%u:%u/%u OUT=%u:%u/%u",
-          unsigned(e.txcsr), unsigned(e.rxcsr), unsigned(e.rxcount),
+    LOG_W(kTag, "EP%u TXCSR=%04X RXCSR=%04X RXCOUNT=%u IN=%u:%u/%u OUT=%u:%u/%u",
+          unsigned(kEndpoint), unsigned(e.txcsr), unsigned(e.rxcsr), unsigned(e.rxcount),
           unsigned(e.in_active), unsigned(e.in_xferred), unsigned(e.in_total),
           unsigned(e.out_active), unsigned(e.out_xferred), unsigned(e.out_total));
     LOG_W(kTag, "IRQ RAW=%08lX/%08lX EN=%08lX CORE=%04X/%04X RESET_IRQ=%08lX/%08lX",

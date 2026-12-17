@@ -130,6 +130,8 @@ int main() {
     assert(!ClockCheck::Evaluate(bad).core_ok);
     bad = good; bad.per_m = 950;
     assert(!ClockCheck::Evaluate(bad).per_ok);
+    bad = good; bad.per_ssc_enabled = true;
+    assert(!ClockCheck::Evaluate(bad).per_ok);
     ClockCheck::OnSpeed(PortId::kUsb1, Speed::kLow);
     assert(std::strstr(last_clock, "USB1 low-speed OK"));
     ClockCheck::OnSpeed(PortId::kUsb0, Speed::kFull);

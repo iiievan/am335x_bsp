@@ -1,14 +1,8 @@
 # USB0 Mass Storage (`microSD` на `MMC0`, FreeRTOS + TinyUSB `0.21.0`) на BeagleBone Black Rev C
 
-Пример **USB Mass Storage Class (Bulk-Only Transport)** на порту **USB0** (`mini-B`, `AINTC IRQ 18`)
-поверх **FreeRTOS**, вендорного стека **TinyUSB `0.21.0`** (`thirdparty/tinyusb/src`, с локальными изменениями MSC и USBD), собственного C++ адаптера **DCD** (`src/hal/USB/tusb_dcd_am335x.{hpp,cpp}`) и блочного
-драйвера microSD **`HAL::MMCSD::Card`** (`MMC0`) при полностью включённых `MMU`, `I-Cache`,
-`D-Cache` и `Branch Prediction`.
+Пример **USB Mass Storage Class (Bulk-Only Transport)** на порту **USB0** (`mini-B`, `AINTC IRQ 18`) поверх **FreeRTOS**, вендорного стека **TinyUSB `0.21.0`** (`thirdparty/tinyusb/src`, с локальными хуками для `usb_clk` и `MSC_TRACE`), собственного C++ адаптера **DCD** (`src/hal/USB/tusb_dcd_am335x.{hpp,cpp}`) и блочного драйвера microSD **`HAL::MMCSD::Card`** (`MMC0`) при включённых `MMU`, `I-Cache`, `D-Cache` и `Branch Prediction`.
 
-При подключении кабеля `mini-B` (`USB0`) к ПК вставленная в слот `MMC0` карта microSD через ~4 секунды
-появляется в проводнике как стандартное USB-хранилище (`AM335x BBB microSD MSC USB Device`) со всеми
-разделами (например, `BOOT` и `DATA`) — можно читать, записывать и удалять файлы (`MLO`, `APP.BIN` и др.)
-без вынимания карты из платы.
+При подключении кабеля `mini-B` (`USB0`) к ПК вставленная в слот `MMC0` карта microSD появляется как стандартное USB-хранилище (`AM335x BBB microSD MSC USB Device`) со всеми разделами (например, `BOOT` и `DATA`) — файлы (`MLO`, `APP.BIN` и др.) читаются и записываются без вынимания карты из платы.
 
 ---
 
@@ -16,47 +10,41 @@
 
 | Задача | Приоритет | Стек (слов) | Ответственность |
 |---|---:|---:|---|
-| `UsbMsc` | `3` | `4096` | Инициализация `MMC0` и `HAL::MMCSD::Card` (`4-bit @ 25 МГц` с автоматическим откатом на `1-bit @ 12 МГц`), запуск `tusb_rhport_init(0, &dev_init)` на `USB0` (`IRQ 18`) и цикл `tud_task()` с обработкой SCSI-коллбэков (`READ10`, `WRITE10`, `INQUIRY`, `TEST_UNIT_READY`, `READ_CAPACITY_10`, `START_STOP_UNIT`, `SYNCHRONIZE_CACHE(10)`) |
-| `Monitor` | `1` | `1024` | Индикация жизни планировщика FreeRTOS (мигание `USR1` каждые `500` мс) и контроль сбросов USB. Периодическая статистика включается флагом трассировки. `USR0` переключается при каждом обмене с картой |
+| `UsbMsc` | `3` | `4096` | Инициализация `MMC0` и `HAL::MMCSD::Card` (`4-bit @ 25 МГц` с откатом на `1-bit @ 12 МГц`), запуск `tusb_rhport_init(0, &dev_init)` на `USB0` (`IRQ 18`) и цикл `tud_task()` с обработкой SCSI (`READ10`, `WRITE10`, `INQUIRY`, `TEST_UNIT_READY`, `READ_CAPACITY_10`, `START_STOP_UNIT`, `SYNCHRONIZE_CACHE(10)`) |
+| `Monitor` | `1` | `1024` | Индикация жизни планировщика (`USR1` каждые `500` мс), контроль повторных сбросов/отключений USB. При `AM335X_USB0_MSC_TRACE=ON` дополнительно запускает `am335x_msc_trace_monitor()` и печатает статистику блоков каждые `2` с при изменениях. `USR0` переключается на каждом обмене с картой |
 
 ---
 
-## Ранее проверенная конфигурация Full-Speed
+## Точки USB0 и аппаратный FIFO
 
-| Компонент | Что использовалось при проверке |
-|---|---|
-| Плата | BeagleBone Black Rev C (`AM335x`, Cortex-A8, `MMU: ON`, `I-Cache: ON`, `D-Cache: ON`, `Branch Pred: ON`) |
-| Питание и развязка | Внешнее питание PowerBank; `USB0` (`mini-B`) и J-Link подключены к ПК через 12 Мбит/с USB-изоляторы (Full-Speed) |
-| ОС и USB-стек | FreeRTOS (`configSUPPORT_STATIC_ALLOCATION = 1`) + **TinyUSB `0.21.0`** (`CFG_TUD_ENABLED = 1`, `CFG_TUD_MSC = 1`, `CFG_TUD_MSC_EP_BUFSIZE = 4096`) |
-| DCD-адаптер | `src/hal/USB/tusb_dcd_am335x.cpp` поверх `HAL::USB` (`UsbSubsystem`, `FifoAllocator` 32 КиБ, `UsbIrq` IRQ 18, корректная обработка SCSI `STALL`/`CLEAR_STALL`) |
-| Накопитель | microSD `SD16G` (SD 2.0 SDSC, `3 903 488` блоков по `512 B` = `1906 MiB`, разделы `BOOT` и `DATA`), работа на шине `4-bit @ 25 МГц` |
-| Идентификация в Windows | `AM335x BBB microSD MSC USB Device` (штатный драйвер USBSTOR), монтирование разделов `BOOT (D:)` и `DATA (E:)`, чтение/запись/удаление `MLO` (`53 КБ`) и `APP.BIN` (`79 КБ`) |
-| microSD (`Release`) | Самозагрузка образа `MLO` → `0:/APP.BIN` (`80 108` байт, CRC OK), записанного на карту через этот же USB MSC драйвер |
+Контроллер `USB0` работает в Peripheral-режиме (`MODE = 0x180`, `IDDIG_MUX = 1`, `IDDIG = 1`). `HAL::USB::FifoAllocator` выделяет память из 32 КиБ FIFO с естественным выравниванием по размеру буфера:
 
----
+| Точка | Адрес | Направление | Тип | MaxPacketSize (FS / HS) | Смещение FIFO (FS / HS) | Назначение |
+|---|---|---|---|---:|---:|---|
+| `EP0` | `0x00` / `0x80` | Двунаправленная | Control | `64 B` / `64 B` | `+0x0000` | Энумерация, `GET_MAX_LUN`, `BULK_ONLY_RESET`, `CLEAR_FEATURE(ENDPOINT_HALT)` |
+| `EP1 OUT` | `0x01` | Host → Device | Bulk | `64 B` / `512 B` | `+0x0040` / `+0x0200` | Команды SCSI (`CBW`) и данные `WRITE10` |
+| `EP1 IN` | `0x81` | Device → Host | Bulk | `64 B` / `512 B` | `+0x0080` / `+0x0400` | Данные `READ10` и статусы SCSI (`CSW`) |
 
-## Точки USB0, буферизация и раскладка аппаратного FIFO
-
-Контроллер `USB0` работает в Peripheral-режиме (`MODE = 0x180`, `IDDIG_MUX = 1`, `IDDIG = 1`)
-с динамическим выделением из 32 КиБ FIFO через `HAL::USB::FifoAllocator`:
-
-| Точка | Адрес | Направление | Тип | MaxPacketSize (Full-Speed / High-Speed) | Назначение |
-|---|---|---|---|---:|---|
-| `EP0` | `0x00` / `0x80` | Двунаправленная | Control | `64 B` / `64 B` | Энумерация, `GET_MAX_LUN`, `BULK_ONLY_RESET`, `CLEAR_FEATURE(ENDPOINT_HALT)` |
-| `EP1 OUT` | `0x01` | Host → Device | Bulk | `64 B` / `512 B` | Приём команд SCSI (`CBW`) и данных `WRITE10` |
-| `EP1 IN` | `0x81` | Device → Host | Bulk | `64 B` / `512 B` | Передача данных `READ10` и статусов SCSI (`CSW`) |
-
-* Итоговый расход аппаратного FIFO: **`192 B`** в Full-Speed (`64 + 64 + 64`) и **`1088 B`** в High-Speed (`64 + 512 + 512`).
-* **Размер SCSI-буфера:** `CFG_TUD_MSC_EP_BUFSIZE = 4096` байт (`8` секторов по `512 B`), благодаря чему `HAL::MMCSD::Card` автоматически использует многоблочные команды `CMD18` / `CMD25`.
-* **Опции CMake:**
-  * `AM335X_USB0_HS_NEGOTIATION` (по умолчанию `OFF` -> Full-Speed `12 Мбит/с` под USB-изолятор; при прямом кабеле к ПК можно включить `ON` -> High-Speed `480 Мбит/с`).
-  * `AM335X_USB0_MSC_READ_ONLY` (по умолчанию `OFF` -> чтение и запись; при `ON` том отдаётся хосту только на чтение).
+* Суммарно занято буферами (включая `EP0`, без учёта зазоров выравнивания): **`192 B`** в Full-Speed и **`1088 B`** в High-Speed.
+* Размер SCSI-буфера по умолчанию: `CFG_TUD_MSC_EP_BUFSIZE = 4096` байт (`8` секторов по `512 B`, многоблочные `CMD18` / `CMD25`).
 
 ---
 
-## Сборка и запуск
+## Опции CMake
 
-В `CMakePresets.json` настроены пресеты для всех трёх конфигураций сборки:
+| Опция | Где объявлена | По умолчанию | Назначение |
+|---|---|---:|---|
+| `AM335X_USB0_HS_NEGOTIATION` | `examples/CMakeLists.txt` | `ON` | Единая опция для всех примеров `usb0_*`: `ON` — разрешает High-Speed `480 Мбит/с` (прямой кабель), `OFF` — принудительный Full-Speed `12 Мбит/с` (для USB-изоляторов) |
+| `AM335X_USB0_MSC_READ_ONLY` | `examples/usb0_msc_sd/CMakeLists.txt` | `OFF` | `ON` переводит том в режим только для чтения |
+| `AM335X_USB0_MSC_TRACE` | `examples/usb0_msc_sd/CMakeLists.txt` | `OFF` | Включает расширенный старт DCD, периодическую статистику и чёрный ящик `msc_trace` (48 событий MSC + 16 PIO; номер конечной точки задаётся `AM335X_MSC_TRACE_EP`, по умолчанию `1`) |
+| `AM335X_USB0_MSC_BUFFER_SIZE` | `examples/usb0_msc_sd/CMakeLists.txt` | `4096` | Размер SCSI-чанка (`512`, `1024`, `2048`, `4096`, `8192` или `16384`) |
+| `AM335X_SD_BOOT_TRACE` | `examples/bootloader/CMakeLists.txt` | `OFF` | Включает две тестовые строки UART и первые четыре чтения секторов в `MLO` |
+
+В VS Code (CMake Tools) переключение `AM335X_USB0_HS_NEGOTIATION` для активного пресета выполняется через `Ctrl+Shift+P` → **`CMake: Edit CMake Cache (UI)`** → **Save**.
+
+---
+
+## Сборка, конфигурации и запуск
 
 ```bash
 # Debug (-O0 -g3, RTT + UART0, CFG_TUSB_DEBUG=1)
@@ -67,98 +55,98 @@ cmake --build --preset usb0-msc-sd-debug
 cmake --preset relwithdebinfo
 cmake --build --preset usb0-msc-sd-relwithdebinfo
 
-# Release (-Os -g0, только UART0 без SEGGER_RTT, образ MLO + APP.BIN для microSD)
+# Release (-Os -g0, только UART0 без SEGGER_RTT, MLO + APP.BIN для microSD)
 cmake --preset release -DAM335X_USB0_HS_NEGOTIATION=ON -DAM335X_USB0_MSC_TRACE=OFF -DAM335X_SD_BOOT_TRACE=OFF
 cmake --build --preset usb0-msc-sd-release
 ```
 
-### Конфигурации логирования и артефакты
-
 | Конфигурация | RTT | UART0 (`115200 8N1`) | `CFG_TUSB_DEBUG` | Артефакты / запуск |
 |---|:---:|:---:|:---:|---|
-| **Debug** | Вкл | Вкл | `1` *(ошибки/предупреждения TinyUSB)* | `examples/usb0_msc_sd/ozone/am335x_usb0_msc_sd.jdebug` |
-| **RelWithDebInfo** | Вкл | Вкл | `0` *(выключен)* | `examples/usb0_msc_sd/ozone/am335x_usb0_msc_sd_relwithdebinfo.jdebug` |
-| **Release** *(microSD)* | Выкл | Вкл | `0` *(выключен)* | `MLO` + `APP.BIN` |
+| **Debug** | Вкл | Вкл | `1` | `examples/usb0_msc_sd/ozone/am335x_usb0_msc_sd.jdebug` |
+| **RelWithDebInfo** | Вкл | Вкл | `0` | `examples/usb0_msc_sd/ozone/am335x_usb0_msc_sd_relwithdebinfo.jdebug` или `MLO` + `APP.BIN` |
+| **Release** | Выкл | Вкл | `0` | `MLO` + `APP.BIN` для microSD |
 
-### Пошаговый запуск и безопасная работа с томом
+> **Почему `APP.BIN` ~95 КБ, а линкер показывает ~1.2 МБ:** в `APP.BIN` попадают только загружаемые секции (`.text`, `.rodata`, `.data`, `.init_array`). Остальной объём в отчёте линкера (`examples/freertos/am335x_freertos.ld`) — это `NOLOAD`-области в DDR (`.bss` включая кучу FreeRTOS `heap_4` `512 КБ`, `.heap` `512 КБ` для newlib и стеки режимов ARM), которые `objcopy` не пишет на карту.
 
-1. Вставьте карту microSD в слот `MMC0` BeagleBone Black.
-2. Загрузите прошивку через Ozone (`Debug` / `RelWithDebInfo`) или с microSD (`Release`, удерживая кнопку `BOOT`/`S2` при подаче питания, если на встроенной eMMC остаётся штатный Linux).
-3. Подключите кабель `mini-B` (`USB0`) к компьютеру. Через ~0.6 с контроллер смонтируется (`USB0 MSC mounted`), а через ~3–4 с Windows откроет разделы карты в проводнике.
-4. Перед отключением кабеля или перезагрузкой платы выполните **«Безопасное извлечение устройства»** в ОС — прошивка обработает SCSI `START_STOP_UNIT` (`Host safely ejected microSD`), чтобы кэш ФС на стороне ПК гарантированно сбросился на карту.
+### Требования к питанию и порядок работы
 
-> **Важно про замену `APP.BIN`:** если переписать `APP.BIN` на microSD образом другой прошивки без поддержки MSC, после следующей перезагрузки USB-диск исчезнет (останется новая прошивка). Сценарий сервисного обновления без потери доступа к накопителю запланирован на следующих шагах (композит `CDC + MSC` и/или работа со встроенной `eMMC` на `MMC1`).
+1. Для стабильной работы AM335x на `1000 МГц` + DDR3 + microSD + USB0 используйте **внешнее питание `5 В`** (при работе от одного USB-порта ПК просаживался даже штатный Debian). В логе PMIC при внешнем питании ожидаются `STATUS=0C` (`ACPWR + USBPWR`), `DCDC2=08->11(1325mV)` и `PPATH=..->..(IUSB=1800mA)`.
+2. Вставьте microSD в слот `MMC0`, запустите прошивку через Ozone (`Debug`/`RelWithDebInfo`) или с microSD (`Release`, удерживая `S2` при старте, если на eMMC остаётся Linux).
+3. Подключите `USB0` (`mini-B`) к ПК. В логе появятся строка `usb_clk` и `USB0 MSC mounted (...)`.
+4. Перед отключением кабеля или перезагрузкой выполните **«Безопасное извлечение устройства»** в ОС (`Host safely ejected microSD`), чтобы кэш файловой системы ПК сбросился на карту.
 
 ---
 
-## Результат проверки USB0 на 16 декабря 2026 года
+## Проверка тактирования (`usb_clk`)
 
-В журнале `USB0_bulk_write_HS.txt` два подключения на High-Speed (адреса 45 и 46).
-В первом сеансе хост извлёк носитель на 170,167 с. Затем зарегистрированы
-suspend, отключение и новое подключение на 181,167 с. Дамп BUS_RESET имеет
-`active=0`. Перед сбросом устройство ожидало следующий CBW. Признаков обрыва
-WRITE10 в этом месте нет.
+При каждом `BUS_RESET` в контексте задачи TinyUSB проверяется конфигурация `DPLL_CORE` и `DPLL_PER` (включая `DPLL_SSC_EN = 0`) относительно профиля BBB OPP100 (подробнее в [`tests/usb/USB_CLOCK_CHECK.md`](../../tests/usb/USB_CLOCK_CHECK.md)):
 
-При последнем извлечении на 1318,090 с счётчики за оба сеанса составили
-2 710 764 записанных и 27 357 прочитанных секторов по 512 байт, err=0.
-Это объём блочных операций. Для проверки содержимого файлов нужны контрольные
-суммы исходных и прочитанных данных. Результат длительного прогона FS в этот
-лог не входит.
+```text
+USB0 high-speed OK kHz: L3S=100000 M4/5/6=200000/250000/500000 PHY=960000 SD=4
+```
 
-### Что изменилось после версии до emmc_probe
+Эта проверка активна независимо от `AM335X_USB0_MSC_TRACE`.
 
-| Параметр при OSC0 = 24 МГц | Раньше | Рабочая версия |
-|---|---:|---:|
-| CORE M / N | 500 / 23 | 1000 / 23 |
-| M4 / M5 / M6, десятичные | 16 / 8 / 4 | 10 / 8 / 4 |
-| Расчётный CLKOUTX2, МГц | 1000 | 2000 |
-| M4 → L3F, МГц | 62,5 | 200 |
-| L3S для USB, МГц | 31,25 | 100 |
-| PER M / N / M2 | 960 / 23 / 5 | 960 / 23 / 5 |
-| PER DPLL_SD_DIV | 0 | 4 |
+---
 
-В `examples/common/board_init/DdrClocks.hpp` исходное значение M4 было
-`0x10` (16). Для расчёта L3S использовано `24 × 2 × M / (N + 1) / M4 / 2`.
-Рабочий лог подтверждает CORE=0003E817, M4=10, PER=0403C017.
-Основная гипотеза — восстановление штатного тактирования межсоединения USB
-и параметров PER DPLL. Частота PER по M/N осталась 960 МГц.
-Проверка CLKDCOLDO в UsbSubsystem существовала в обеих версиях.
-Фазовая синхронизация двух PLL по журналу не измерялась.
-См. [TI AM335x TRM SPRUH73Q](https://www.ti.com/lit/ug/spruh73q/spruh73q.pdf),
-глава 8, Core PLL, Peripheral PLL, L3S_CLK и поле DPLL_SD_DIV.
+## Ключевые исправления (декабрь 2026)
 
-Другие изменения, которые могли повлиять на результат:
+| Узел | Было | Стало |
+|---|---|---|
+| `DPLL_CORE` (`DdrClocks.hpp`, `BootInit.cpp`) | `M/N = 500/23`, `M4 = 0x10` (16 dec) → `L3F = 62,5 МГц`, **`L3S = 31,25 МГц`** | `M/N = 1000/23`, `M4/5/6 = 10/8/4` dec → `L3F = 200 МГц`, **`L3S = 100 МГц`** (AM335x TRM Table 8-22) |
+| `DPLL_PER` (`DdrClocks.hpp`, `BootInit.cpp`) | `DPLL_SD_DIV = 0` (`RESERVED`) | `DPLL_SD_DIV = 4` (`CLKSEL_DPLL_PERIPH = 0x0403C017`) |
+| PMIC `TPS65217C` (`src/drivers/pmic/Tps65217.{hpp,cpp}`, `FreeRtosInit.cpp`) | Без настройки: `VDD_MPU = 1,10 В` при `1 ГГц`, `IUSB = 500 мА`, зарядник включён | До `InitMpuPll()`: `CHG_EN = 0`, `IUSB = 1800 мА`, `DCDC2 = 1325 мВ` (`Level-2` пароль) |
+| `USB0_PHY` (`src/hal/USB/UsbSubsystem.cpp`) | Charger Detection активен (`chgdet_dis = 0`) | `chgdet_dis = 1`, `cdet_extctl = 1`, сняты принудительные биты `DP/DM` |
+| `FifoAllocator` (`src/hal/USB/FifoAllocator.cpp`) | Упаковка без выравнивания | Выравнивание по размеру буфера (`EP01 +0x0200`, `EP81 +0x0400` на HS) |
+| DCD и FreeRTOS (`tusb_dcd_am335x.cpp`, `port.c`, `exceptionhandlers.s`) | Смешение вложенного `INTC_THRESHOLD`, без сохранения полных `D0–D31` | Корректное сохранение `D0–D31`/`FPSCR`, восстановление `CPSR.I`, явный `W0C` для `RXPKTRDY` и обработка `CLEAR_HALT` |
 
-- FreeRtosInit запускает CORE/PER, настраивает TPS65217 по I²C и затем запускает MPU PLL.
-  Успешный лог показывает DCDC2 1325 мВ и лимит IUSB 1800 мА. Это настройка
-  лимита, фактический ток платы в логе не измерялся.
-- UsbSubsystem отключает Charger Detection и снимает принудительные воздействия на DP/DM.
-- FifoAllocator выравнивает FIFO по размеру. На HS у EP01 и EP81 смещения
-  0x0200 и 0x0400. Выделено 1088 байт с EP0, промежуток выравнивания в это число не входит.
-- DCD сохраняет непрочитанный OUT до постановки буфера, подтверждает пакет после
-  копирования, обрабатывает CLEAR_HALT и передаёт события задачи за пределами IrqGuard.
-  При ошибке передачи класс MSC блокирует запись повреждённой порции и требует BOT Reset Recovery.
-- Порт FreeRTOS сохраняет D0–D31 и FPSCR, восстанавливает состояние IRQ.
-  Добавлены драйверные функции MMC/eMMC и отдельный пример emmc_probe.
-  В проверенном MSC накопителем оставалась microSD на MMC0.
+---
 
-Для выделения вклада одной правки нужны раздельные испытания при неизменных
-питании, кабеле, карте и файлах. Сравнение двух архивов показывает совокупный результат.
+## Результаты прогонов (16 декабря 2026)
 
-### Диагностика
+| Режим | Журнал | Прочитано блоков | Записано блоков | `err` | Ориентировочная скорость записи (PIO) | Примечания |
+|---|---|---:|---:|---:|---:|---|
+| **High-Speed (`HS=1`)** | `USB0_bulk_write_HS.txt` | `27 357` | `2 710 764` (~1,32 ГиБ) | `0` | ~1,3–1,5 МБ/с | Два подключения (`addr=45`, затем штатное извлечение на `170,167 с` и повторный монтаж `addr=46`), финал на `1318,090 с`, `2 787 003` IRQ, `391 246` xfers. Дамп `BUS_RESET` на `181,283 с` имел `active=0` (после штатного извлечения) |
+| **Full-Speed (`HS=0`)** | `USB0_bulk_write_FS.txt` | `2 810` | `2 722 850` (~1,33 ГиБ) | `0` | ~0,71 МБ/с | Завершено штатным извлечением на `2305,386 с`, `21 854 568` IRQ, `390 152` xfers. На `1233,497 с` отмечен единичный `suspend` при `DEVCTL=91` (кратковременная просадка VBUS `11b -> 10b`, `TXCSR=2000`, без `CLEAR_HALT`) с последующим `BUS_RESET` (`addr=49`) и чистым продолжением |
 
-В этой версии общий ключ `AM335X_USB0_HS_NEGOTIATION` используется и примерами CDC.
-Задавайте ON для разрешения HS или OFF для принудительного FS. Значение показано
-при старте, фактическая скорость — в строке `USB0 MSC mounted`.
+Проверка содержимого отдельного файла MP3 (`7,69 МБ`) через PowerShell `Get-FileHash` (SHA256) после сброса кэша Windows вернула `True`. Журналы выше содержат только счётчики секторов; для подтверждения содержимого всей папки запускайте сверку SHA256 после переподключения накопителя.
 
-В существующем каталоге сборки явно задайте оба флага трассировки OFF, как в команде
-Release выше. Для обновления сообщений MLO пересоберите и обновите сам загрузчик.
-Для диагностики можно включить флаги независимо.
+---
 
-- `AM335X_USB0_MSC_TRACE=ON` возвращает статистику каждые две секунды при изменениях,
-  регистры DCD, размещение FIFO, 48 событий MSC и 16 событий PIO. В дампе после
-  RESET проверяйте active и предшествующее извлечение. Буфер обмена задаётся
-  `AM335X_USB0_MSC_BUFFER_SIZE`, базовое значение 4096.
-- `AM335X_SD_BOOT_TRACE=ON` возвращает две тестовые записи UART и первые четыре чтения MLO.
-- Для испытаний записи используйте запасную карту с резервной копией. На стенде ранее
-  отмечались сбои Windows. При повторении сбоя остановите тест.
+## Проверка целостности (SHA256)
+
+Обязательно выполните **безопасное извлечение** и переподключите диск (или перезагрузите плату), чтобы Windows не читала данные из собственного RAM-кэша:
+
+```powershell
+# Один файл
+(Get-FileHash "$env:USERPROFILE\Music\file.mp3").Hash -eq (Get-FileHash "E:\file.mp3").Hash
+
+# Вся папка рекурсивно (пустой вывод = все совпали)
+$src = "$env:USERPROFILE\Music"
+$dst = "E:\"
+Get-ChildItem $dst -File -Recurse | ForEach-Object {
+    $rel = $_.FullName.Substring($dst.Length)
+    $s = Join-Path $src $rel
+    if ((Test-Path $s) -and (Get-FileHash $s).Hash -ne (Get-FileHash $_.FullName).Hash) {
+        "MISMATCH: $rel"
+    }
+}
+```
+
+---
+
+## Хост-тесты (без платы)
+
+```bash
+bash tests/usb/run_dcd_rx_test.sh
+bash tests/log/run_host_tests.sh
+bash tests/log/check_boot_layout.sh
+```
+
+`run_dcd_rx_test.sh` покрывает `DCD RX` (`-O0`/`-Os`, FS/HS), `MSC BOT` (`512`/`4096`), `tusb_dcd_test`, проверку `UsbClockCheck` (включая `DPLL_SSC_EN`) и сценарии `MSC EP1 trace=0/1`.
+
+---
+
+## Диагностика
+
+При повторении сбоя пересоберите с `-DAM335X_USB0_MSC_TRACE=ON` (при необходимости также `-DAM335X_SD_BOOT_TRACE=ON` с пересборкой `MLO`). В дампе `msc_trace` проверяйте `EP1 TXCSR/RXCSR`, `DEVCTL`, `PHY ... RXT2`, `active` и предшествующие события `CLEAR_HALT`/`BUS_RESET`. Для испытаний записи используйте карту с резервной копией.

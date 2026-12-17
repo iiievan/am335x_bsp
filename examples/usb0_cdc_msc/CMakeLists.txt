@@ -1,5 +1,4 @@
 set(USB0_CDC_MSC_TARGET am335x_usb0_cdc_msc)
-option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" OFF)
 option(AM335X_USB0_MSC_READ_ONLY "Start microSD in read-only mode (can be toggled via CDC CLI)" OFF)
 
 set(AM335X_USB0_MSC_BUFFER_SIZE 4096 CACHE STRING

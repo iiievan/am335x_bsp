@@ -1,5 +1,4 @@
 set(USB0_CDC_TARGET am335x_usb0_cdc_console)
-option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" OFF)
 
 set(FREERTOS_LOG_RTT 1)
 set(FREERTOS_LOG_UART 1)
