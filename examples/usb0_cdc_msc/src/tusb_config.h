@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 // USB0 (mini-B port on BeagleBone Black) is rhport 0 in Device mode.
-// Default to Full-Speed so 12 Mbps USB isolators work cleanly without Chirp reflection.
+// AM335X_USB0_HS_NEGOTIATION (examples/CMakeLists.txt, default ON) selects HS (480 Mbps) or FS (12 Mbps).
 #if defined(AM335X_USB0_HS_NEGOTIATION) && AM335X_USB0_HS_NEGOTIATION
 #define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_HIGH_SPEED)
 #else
@@ -36,9 +36,9 @@ extern "C" {
 // Device stack configuration
 #define CFG_TUD_ENABLED           1
 #define CFG_TUD_ENDPOINT0_SIZE    64
-#define CFG_TUD_TASK_QUEUE_SZ     32
+#define CFG_TUD_TASK_QUEUE_SZ     64
 
-// Composite Device classes: CDC ACM Virtual COM Port + MSC Mass Storage (microSD)
+// Composite Device classes: CDC ACM Virtual COM Port + Dual-LUN MSC (LUN0 microSD, LUN1 eMMC)
 #define CFG_TUD_CDC               1
 #define CFG_TUD_MSC               1
 #define CFG_TUD_HID               0
@@ -46,8 +46,8 @@ extern "C" {
 #define CFG_TUD_VENDOR            0
 
 // CDC FIFO buffer sizes
-#define CFG_TUD_CDC_RX_BUFSIZE    512
-#define CFG_TUD_CDC_TX_BUFSIZE    512
+#define CFG_TUD_CDC_RX_BUFSIZE    1024
+#define CFG_TUD_CDC_TX_BUFSIZE    1024
 #define CFG_TUD_CDC_EP_BUFSIZE    512
 
 // MSC I/O chunk (not the hardware endpoint packet size). Keep a whole number of sectors.

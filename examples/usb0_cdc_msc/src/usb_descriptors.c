@@ -96,7 +96,7 @@ static char const* const string_desc_arr[] = {
     "BeagleBone Black CDC+MSC",     // 2: Product
     "BBB-AM335X-CM01",              // 3: Serial (unique per USB MSC spec)
     "AM335x CDC Console",           // 4: CDC Interface
-    "AM335x microSD Mass Storage",  // 5: MSC Interface
+    "AM335x SD/eMMC Mass Storage",  // 5: MSC Interface (LUN0 microSD, LUN1 eMMC)
 };
 
 static uint16_t s_desc_str[32 + 1];

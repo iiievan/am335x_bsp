@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 // USB0 (mini-B port on BeagleBone Black) is rhport 0 in Device mode.
-// Default to Full-Speed so 12 Mbps USB isolators work cleanly without Chirp reflection.
+// AM335X_USB0_HS_NEGOTIATION (examples/CMakeLists.txt, default ON) selects HS (480 Mbps) or FS (12 Mbps).
 #if defined(AM335X_USB0_HS_NEGOTIATION) && AM335X_USB0_HS_NEGOTIATION
 #define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_HIGH_SPEED)
 #else

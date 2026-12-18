@@ -14,9 +14,10 @@ int OZONE_CONSOLE_LOG_ENABLED;
 
 void SetRtt(int enabled)
 {
+  Edit.SysVar (VAR_RTT_ENABLED, 1);
   if (OZONE_RTT_ENABLED != 0)
   {
-    Project.SetRTT(enabled);
+  Project.SetRTT(enabled);
   }
 }
 

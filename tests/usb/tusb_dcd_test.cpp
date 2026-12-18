@@ -242,6 +242,47 @@ int main() {
     wrap0.IRQSTAT0.reg = 0;
     assert(dcd_edpt_xfer(0u, 0x00u, nullptr, 0u, false));
 
+    // 2d. Back-to-back SETUP arriving after DATA IN (DATAEND) before usbd retires STATUS OUT:
+    //     Must be deferred while in kStatusOut and replayed strictly AFTER EP0 OUT(0) completes.
+    dev0.FIFO[0].reg = 0x000700A1u;  // wLength=7 (e.g., CDC GET_LINE_CODING)
+    dev0.EP0.CSR0.reg = DevCsr0::kRxReady;
+    const_cast<REGS::USB::MUSB_COUNT0_reg_t&>(dev0.EP0.COUNT0).b.COUNT = 8u;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+    const uint32_t setups_before_back_to_back = TinyUsbDevice::GetStats(PortId::kUsb0).setup_packets;
+
+    uint8_t line_coding_tx[7]{};
+    assert(dcd_edpt_xfer(0u, 0x80u, line_coding_tx, 7u, false));
+    assert((dev0.EP0.CSR0.reg & (DevCsr0::kTxReady | DevCsr0::kDataEnd)) ==
+           (DevCsr0::kTxReady | DevCsr0::kDataEnd));
+
+    // DATA IN completes -> DCD enters kStatusOut (not kIdle)
+    dev0.EP0.CSR0.reg = 0;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+
+    // Next SETUP arrives in FIFO0 BEFORE usbd calls dcd_edpt_xfer(0, 0x00, 0)!
+    dev0.FIFO[0].reg = 0x00070021u;  // e.g., CDC SET_LINE_CODING
+    dev0.EP0.CSR0.reg = DevCsr0::kRxReady;
+    const_cast<REGS::USB::MUSB_COUNT0_reg_t&>(dev0.EP0.COUNT0).b.COUNT = 8u;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+    // Must stay stashed (not yet emitted ahead of STATUS OUT XFER_COMPLETE)
+    assert(TinyUsbDevice::GetStats(PortId::kUsb0).setup_packets == setups_before_back_to_back);
+
+    // usbd retires STATUS OUT -> emits EP0 OUT(0) completion FIRST, then replays deferred SETUP
+    assert(dcd_edpt_xfer(0u, 0x00u, nullptr, 0u, false));
+    assert(TinyUsbDevice::GetStats(PortId::kUsb0).setup_packets == setups_before_back_to_back + 1u);
+    // Complete that replayed SETUP with a clean STATUS IN so EP0 returns to kIdle
+    assert(dcd_edpt_xfer(0u, 0x80u, nullptr, 0u, false));
+    dev0.EP0.CSR0.reg = 0;
+    wrap0.IRQSTAT0.reg = WrapperIrq0::kEp0;
+    UsbIrq::Dispatch(PortId::kUsb0);
+    wrap0.IRQSTAT0.reg = 0;
+
     // 3. Open CDC Bulk IN (0x82, 512B) and Bulk OUT (0x02, 512B) + Notify IN (0x81, 8B)
     tusb_desc_endpoint_t ep_notif{};
     ep_notif.bLength = sizeof(ep_notif);

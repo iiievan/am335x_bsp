@@ -48,6 +48,7 @@ enum class Ep0DevState : uint8_t {
     kDataIn,
     kDataOut,
     kStatusIn,
+    kStatusOut,
 };
 
 struct DevEpSlot {
@@ -563,11 +564,13 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
             st.ep0_in_flight = 0;
             if (st.ep0_xferred >= st.ep0_total_len) {
                 if (st.ep0_last_in_packet) {
-                    // If the next SETUP already coalesced right after STATUS OUT, stash it
-                    // so it replays cleanly once usbd completes the STATUS OUT stage.
+                    // Hardware handles STATUS OUT ZLP after DATAEND; stay in kStatusOut so any
+                    // next SETUP arriving before usbd queues EP0 OUT(0) is deferred in FIFO order.
                     CaptureCoalescedSetupIfPresent(core, st);
+                    st.ep0_state = Ep0DevState::kStatusOut;
+                } else {
+                    st.ep0_state = Ep0DevState::kIdle;
                 }
-                st.ep0_state = Ep0DevState::kIdle;
                 EmitDevXferComplete(rhport, tu_edpt_addr(0, TUSB_DIR_IN), st.ep0_xferred,
                                     XFER_RESULT_SUCCESS, true);
             } else {
@@ -625,6 +628,11 @@ void ProcessDevEp0Irq(uint8_t rhport, AM335x_MUSB_DEV_Type& core) noexcept {
                     DataSyncBarrier();
                 }
             }
+            return;
+
+        case Ep0DevState::kStatusOut:
+            // Waiting for usbd to retire the hardware-handled STATUS OUT stage via dcd_edpt_xfer(0x00, 0).
+            CaptureCoalescedSetupIfPresent(core, st);
             return;
 
         case Ep0DevState::kIdle:
@@ -1107,8 +1115,8 @@ bool dcd_edpt_open(uint8_t rhport, tusb_desc_endpoint_t const* desc_ep) {
         DataSyncBarrier();
     }
 
-#if !defined(AM335X_MSC_TRACE) || AM335X_MSC_TRACE
-    LOG_I(kTag,
+#if defined(AM335X_DCD_VERBOSE_OPEN) && AM335X_DCD_VERBOSE_OPEN
+    LOG_D(kTag,
           "%s open EP %02X (%s, FIFO +0x%04X/%uB, mps=%u)",
           PortName(port),
           unsigned(ep_addr),
@@ -1185,6 +1193,7 @@ bool dcd_edpt_xfer(uint8_t rhport,
             } else {
                 if (total_bytes == 0u) {
                     // STATUS OUT ZLP (handled by MUSB hardware after DATAEND on last DATA IN).
+                    CaptureCoalescedSetupIfPresent(core, st);
                     st.ep0_state = Ep0DevState::kIdle;
                     emit_xfer_done = true;
                     emit_len = 0u;
@@ -1261,19 +1270,25 @@ void dcd_edpt_stall(uint8_t rhport, uint8_t ep_addr) {
     {
         const IrqGuard guard;
         if (epn == 0u) {
-            if (st.ep0_deferred_setup_valid) {
-                // Next SETUP already arrived for a fresh request; do not stall it.
-                st.ep0_state = Ep0DevState::kIdle;
-                replay_setup = TakeDeferredSetupLocked(st, deferred_setup);
-            } else {
-                uint16_t csr = DevCsr0::kSendStall;
-                if (!st.ep0_rxrdy_cleared) {
-                    csr |= DevCsr0::kServicedRxReady;
-                    st.ep0_rxrdy_cleared = true;
+            // usbd stalls TU_EP0_OUT then TU_EP0_IN; MUSB EP0 is bidirectional, handle once.
+            if (ep_addr == TU_EP0_OUT) {
+                if (st.ep0_state == Ep0DevState::kStatusOut) {
+                    CaptureCoalescedSetupIfPresent(core, st);
                 }
-                core.EP0.CSR0.reg = csr;
-                st.ep0_state = Ep0DevState::kIdle;
-                DataSyncBarrier();
+                if (st.ep0_deferred_setup_valid) {
+                    // Next SETUP already arrived for a fresh request; do not stall it.
+                    st.ep0_state = Ep0DevState::kIdle;
+                    replay_setup = TakeDeferredSetupLocked(st, deferred_setup);
+                } else {
+                    uint16_t csr = DevCsr0::kSendStall;
+                    if (!st.ep0_rxrdy_cleared) {
+                        csr |= DevCsr0::kServicedRxReady;
+                        st.ep0_rxrdy_cleared = true;
+                    }
+                    core.EP0.CSR0.reg = csr;
+                    st.ep0_state = Ep0DevState::kIdle;
+                    DataSyncBarrier();
+                }
             }
         } else if (epn <= kMaxLocalEps) {
             auto& ep = core.EP[epn - 1u];

@@ -13,7 +13,7 @@ endfunction()
 
 option(AM335X_USB1_HS_NEGOTIATION "Allow USB1 host high-speed negotiation during reset" OFF)
 option(AM335X_USB1_USE_IRQ "Drive USB1 host events through AINTC IRQ 19" ON)
-option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" OFF)
+option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" ON)
 
 function(am335x_use_usb1_host target)
     set(host_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/usb1_device_info/src")

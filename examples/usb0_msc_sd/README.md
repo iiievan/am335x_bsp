@@ -1,6 +1,6 @@
 # USB0 Mass Storage (`microSD` на `MMC0`, FreeRTOS + TinyUSB `0.21.0`) на BeagleBone Black Rev C
 
-Пример **USB Mass Storage Class (Bulk-Only Transport)** на порту **USB0** (`mini-B`, `AINTC IRQ 18`) поверх **FreeRTOS**, вендорного стека **TinyUSB `0.21.0`** (`thirdparty/tinyusb/src`, с локальными хуками для `usb_clk` и `MSC_TRACE`), собственного C++ адаптера **DCD** (`src/hal/USB/tusb_dcd_am335x.{hpp,cpp}`) и блочного драйвера microSD **`HAL::MMCSD::Card`** (`MMC0`) при включённых `MMU`, `I-Cache`, `D-Cache` и `Branch Prediction`.
+Пример **USB Mass Storage Class (Bulk-Only Transport)** на порту **USB0** (`mini-B`, `AINTC IRQ 18`) поверх **FreeRTOS**, вендорного стека **TinyUSB `0.21.0`** (`thirdparty/tinyusb/src`, с локальными хуками `usb_clk` и `MSC_TRACE`), собственного C++ адаптера **DCD** (`src/hal/USB/tusb_dcd_am335x.{hpp,cpp}`) и блочного драйвера microSD **`HAL::MMCSD::Card`** (`MMC0`) при включённых `MMU`, `I-Cache`, `D-Cache` и `Branch Prediction`.
 
 При подключении кабеля `mini-B` (`USB0`) к ПК вставленная в слот `MMC0` карта microSD появляется как стандартное USB-хранилище (`AM335x BBB microSD MSC USB Device`) со всеми разделами (например, `BOOT` и `DATA`) — файлы (`MLO`, `APP.BIN` и др.) читаются и записываются без вынимания карты из платы.
 
@@ -34,11 +34,13 @@
 
 | Опция | Где объявлена | По умолчанию | Назначение |
 |---|---|---:|---|
-| `AM335X_USB0_HS_NEGOTIATION` | `examples/CMakeLists.txt` | `ON` | Единая опция для всех примеров `usb0_*`: `ON` — разрешает High-Speed `480 Мбит/с` (прямой кабель), `OFF` — принудительный Full-Speed `12 Мбит/с` (для USB-изоляторов) |
+| `AM335X_USB0_HS_NEGOTIATION` | `examples/CMakeLists.txt` | `ON` | Единая опция для всех примеров `usb0_*`: `ON` — разрешает High-Speed `480 Мбит/с`, `OFF` — принудительный Full-Speed `12 Мбит/с` |
 | `AM335X_USB0_MSC_READ_ONLY` | `examples/usb0_msc_sd/CMakeLists.txt` | `OFF` | `ON` переводит том в режим только для чтения |
-| `AM335X_USB0_MSC_TRACE` | `examples/usb0_msc_sd/CMakeLists.txt` | `OFF` | Включает расширенный старт DCD, периодическую статистику и чёрный ящик `msc_trace` (48 событий MSC + 16 PIO; номер конечной точки задаётся `AM335X_MSC_TRACE_EP`, по умолчанию `1`) |
+| `AM335X_USB0_MSC_TRACE` | `examples/usb0_msc_sd/CMakeLists.txt` | `ON` / `OFF`* | Включает расширенный старт DCD, периодическую статистику и чёрный ящик `msc_trace` (48 событий MSC + 16 PIO; конечная точка задаётся `AM335X_MSC_TRACE_EP`, по умолчанию `1`) |
 | `AM335X_USB0_MSC_BUFFER_SIZE` | `examples/usb0_msc_sd/CMakeLists.txt` | `4096` | Размер SCSI-чанка (`512`, `1024`, `2048`, `4096`, `8192` или `16384`) |
 | `AM335X_SD_BOOT_TRACE` | `examples/bootloader/CMakeLists.txt` | `OFF` | Включает две тестовые строки UART и первые четыре чтения секторов в `MLO` |
+
+*\*Для чистой боевой сборки `Release` передавайте `-DAM335X_USB0_MSC_TRACE=OFF -DAM335X_SD_BOOT_TRACE=OFF`.*
 
 В VS Code (CMake Tools) переключение `AM335X_USB0_HS_NEGOTIATION` для активного пресета выполняется через `Ctrl+Shift+P` → **`CMake: Edit CMake Cache (UI)`** → **Save**.
 
@@ -66,11 +68,11 @@ cmake --build --preset usb0-msc-sd-release
 | **RelWithDebInfo** | Вкл | Вкл | `0` | `examples/usb0_msc_sd/ozone/am335x_usb0_msc_sd_relwithdebinfo.jdebug` или `MLO` + `APP.BIN` |
 | **Release** | Выкл | Вкл | `0` | `MLO` + `APP.BIN` для microSD |
 
-> **Почему `APP.BIN` ~95 КБ, а линкер показывает ~1.2 МБ:** в `APP.BIN` попадают только загружаемые секции (`.text`, `.rodata`, `.data`, `.init_array`). Остальной объём в отчёте линкера (`examples/freertos/am335x_freertos.ld`) — это `NOLOAD`-области в DDR (`.bss` включая кучу FreeRTOS `heap_4` `512 КБ`, `.heap` `512 КБ` для newlib и стеки режимов ARM), которые `objcopy` не пишет на карту.
+> **Почему `APP.BIN` ~95 КБ, а линкер показывает ~1.2 МБ:** в `APP.BIN` попадают только загружаемые секции (`.text`, `.rodata`, `.data`, `.init_array`). Остальной объём в отчёте линкера (`examples/freertos/am335x_freertos.ld`) — это `NOLOAD`-области в DDR (`.bss` включая кучу FreeRTOS `heap_4` `512 КБ`, `.heap` `512 КБ` для newlib и стеки режимов ARM), которые `objcopy` не записывает в бинарник.
 
 ### Требования к питанию и порядок работы
 
-1. Для стабильной работы AM335x на `1000 МГц` + DDR3 + microSD + USB0 используйте **внешнее питание `5 В`** (при работе от одного USB-порта ПК просаживался даже штатный Debian). В логе PMIC при внешнем питании ожидаются `STATUS=0C` (`ACPWR + USBPWR`), `DCDC2=08->11(1325mV)` и `PPATH=..->..(IUSB=1800mA)`.
+1. Для стабильной работы AM335x на `1000 МГц` + DDR3 + microSD + USB0 используйте **внешнее питание `5 В`** (при работе от одного USB-порта ПК просаживался даже штатный Debian). В логе PMIC при внешнем питании ожидаются `STATUS=0C` / `8C` (`ACPWR + USBPWR`), `DCDC2=11(1325mV)` и `PPATH=3F(IUSB=1800mA)`.
 2. Вставьте microSD в слот `MMC0`, запустите прошивку через Ozone (`Debug`/`RelWithDebInfo`) или с microSD (`Release`, удерживая `S2` при старте, если на eMMC остаётся Linux).
 3. Подключите `USB0` (`mini-B`) к ПК. В логе появятся строка `usb_clk` и `USB0 MSC mounted (...)`.
 4. Перед отключением кабеля или перезагрузкой выполните **«Безопасное извлечение устройства»** в ОС (`Host safely ejected microSD`), чтобы кэш файловой системы ПК сбросился на карту.
@@ -102,14 +104,20 @@ USB0 high-speed OK kHz: L3S=100000 M4/5/6=200000/250000/500000 PHY=960000 SD=4
 
 ---
 
-## Результаты прогонов (16 декабря 2026)
+## Полная матрица аппаратных прогонов (16–17 декабря 2026)
 
-| Режим | Журнал | Прочитано блоков | Записано блоков | `err` | Ориентировочная скорость записи (PIO) | Примечания |
-|---|---|---:|---:|---:|---:|---|
-| **High-Speed (`HS=1`)** | `USB0_bulk_write_HS.txt` | `27 357` | `2 710 764` (~1,32 ГиБ) | `0` | ~1,3–1,5 МБ/с | Два подключения (`addr=45`, затем штатное извлечение на `170,167 с` и повторный монтаж `addr=46`), финал на `1318,090 с`, `2 787 003` IRQ, `391 246` xfers. Дамп `BUS_RESET` на `181,283 с` имел `active=0` (после штатного извлечения) |
-| **Full-Speed (`HS=0`)** | `USB0_bulk_write_FS.txt` | `2 810` | `2 722 850` (~1,33 ГиБ) | `0` | ~0,71 МБ/с | Завершено штатным извлечением на `2305,386 с`, `21 854 568` IRQ, `390 152` xfers. На `1233,497 с` отмечен единичный `suspend` при `DEVCTL=91` (кратковременная просадка VBUS `11b -> 10b`, `TXCSR=2000`, без `CLEAR_HALT`) с последующим `BUS_RESET` (`addr=49`) и чистым продолжением |
+Стенд: BeagleBone Black Rev C, внешнее питание 5 В (PowerBank), microSD `SD16G` (`4-bit @ 25 МГц`, `3 903 488` блоков = `1906 MiB`), `CFG_TUD_MSC_EP_BUFSIZE = 4096`. Прогоны `Debug` и `RelWithDebInfo` (как HS, так и FS) выполнялись при **полной гальванической USB-развязке** обоих каналов (`J-Link` и `USB0`).
 
-Проверка содержимого отдельного файла MP3 (`7,69 МБ`) через PowerShell `Get-FileHash` (SHA256) после сброса кэша Windows вернула `True`. Журналы выше содержат только счётчики секторов; для подтверждения содержимого всей папки запускайте сверку SHA256 после переподключения накопителя.
+| Конфигурация | Журнал | Запись, блоков (~ГиБ) | Холодное чтение S2, блоков (~ГиБ) | Ориентировочная скорость (запись / чтение, PIO) | IRQ (запись / чтение) | `err` / сбросы / `SHA256` |
+|---|---|---:|---:|---|---:|---|
+| **Release `HS=1`** | `USB0_bulk_write_HS.txt` | `2 710 764` (`~1,29`) | `27 357` *(попутно)* | `~1,3–1,5 МБ/с` / — | `2,79M` *(общий)* | `err=0`, `0` сбросов при копировании, одиночный MP3 `7,69 МБ` = `True` |
+| **Release `FS=0`** | `USB0_bulk_write_FS.txt` | `2 722 850` (`~1,30`) | `2 810` *(попутно)* | `~710 КБ/с` / — | `21,85M` *(общий)* | `err=0`, `1` `suspend` при `DEVCTL=91` (`VBUS` просел `11b→10b`) с восстановлением |
+| **Debug `HS=1`** | `USB0_bulk_write_HS_Debug_SHA256.txt` | `2 770 188` (`~1,32`) | `639 324` (`~0,30`*) | `~1,34` / `~2,92 МБ/с` | `3,47M` *(общий)* | `err=0`, `0` сбросов, пустой вывод `MISMATCH` |
+| **RelWithDebInfo `HS=1`** | `USB0_bulk_write_HS_RelWithDebInfo_SHA256.txt` | `2 770 102` (`~1,32`) | `3 283 688` (`~1,57`) | `~1,15` / `~3,02 МБ/с` | `2,91M` / `3,34M` | `err=0`, `0` сбросов, пустой вывод `MISMATCH` |
+| **Debug `FS=0`** | `USB0_bulk_write_FS_Debug_SHA256.txt` | `2 755 764` (`~1,31`) | `3 283 697` (`~1,57`) | `~515,5` / `~666,7 КБ/с` | `22,22M` / `26,33M` | `err=0`, `0` сбросов после монтажа, пустой вывод `MISMATCH` |
+| **RelWithDebInfo `FS=0`** | `USB0_bulk_write_FS_RelWithDebInfo_SHA256.txt` | `2 730 634` (`~1,30`) | `3 283 709` (`~1,57`) | `~508,0` / `~668,7 КБ/с` | `22,55M` / `26,33M` | `err=0`, `0` сбросов после монтажа, пустой вывод `MISMATCH` |
+
+*\*В `Debug HS` сверка SHA256 запускалась без переподключения диска, поэтому часть данных Windows отдала из RAM-кэша; в `RelWithDebInfo HS`, `Debug FS` и `RelWithDebInfo FS` выполнялся отдельный холодный сеанс чтения (`wr=0`, ~`3,28M` секторов = ~`1,57 ГиБ`).*
 
 ---
 

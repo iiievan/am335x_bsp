@@ -1,159 +1,157 @@
-# USB0 Composite `CDC + MSC` (`FreeRTOS` + TinyUSB `0.21.0`) на BeagleBone Black Rev C
+# USB0 Composite `CDC + Dual-LUN MSC` (`microSD` + защищённая `eMMC`, FreeRTOS + TinyUSB `0.21.0`) на BeagleBone Black Rev C
 
-Композитное USB-устройство на порту **USB0** (`mini-B`, `IRQ 18`), объединяющее на одном кабеле:
-* **CDC ACM Virtual COM Port** (интерактивная консоль управления, `EP1 IN 0x81`, `EP2 OUT/IN 0x02/0x82`);
-* **Mass Storage Class (microSD на `MMC0`)** (`EP3 OUT/IN 0x03/0x83`, `CFG_TUD_MSC_EP_BUFSIZE = 4096`).
+Композитное USB-устройство на порту **USB0** (`mini-B`, `AINTC IRQ 18`), объединяющее на одном кабеле:
+* **CDC ACM Virtual COM Port** — интерактивная консоль управления накопителями (`EP1 IN 0x81`, `EP2 OUT/IN 0x02/0x82`, кольцевые буферы `1024 B` = `2 × HS MPS`);
+* **Mass Storage Class (Bulk-Only Transport, `2 LUN`)** на паре `EP3 OUT/IN 0x03/0x83` (`CFG_TUD_MSC_EP_BUFSIZE = 4096`):
+  * **`LUN 0` — microSD (`MMC0`)**: инициализируется при старте (`4-bit @ 25 МГц` с откатом на `1-bit @ 12 МГц`) и сразу монтируется хосту;
+  * **`LUN 1` — встроенная eMMC (`MMC1`)**: управляется **строго через CDC-консоль**; при старте не опрашивается, отключена (`EJECTED`) и защищена от записи (`READ-ONLY`).
 
-Оба класса работают одновременно поверх собственного C++ адаптера **DCD**
-(`src/hal/USB/tusb_dcd_am335x.cpp`) и защищены общим мьютексом арбитража тома FreeRTOS (`g_sd_mutex`).
+* **VID:PID:** `CAFE:4003` (IAD Composite — Windows автоматически загружает `usbccgp.sys` + `usbser.sys` + `USBSTOR` с двумя логическими устройствами: `AM335x BBB microSD MSC USB Device` и `AM335x BBB eMMC MSC USB Device`).
+* **Скорость по умолчанию:** `AM335X_USB0_HS_NEGOTIATION = ON` (High-Speed `480 Мбит/с`; при необходимости переключается в `OFF` — Full-Speed `12 Мбит/с` через CMake Cache).
+* **Арбитраж доступа:** каждый накопитель защищён собственным мьютексом FreeRTOS (`g_sd_mutex` и `g_emmc_mutex`), так что операции с `MMC1` и команды в CDC-консоли не блокируют обмен с `MMC0`.
 
-* **VID:PID:** `CAFE:4003` (IAD Composite — Windows автоматически загружает `usbccgp.sys` + `usbser.sys` + `USBSTOR`).
-* **Расход аппаратного FIFO:** `328 B` в Full-Speed (`64 + 8 + 64 + 64 + 64 + 64`) или `2120 B` в High-Speed (`64 + 8 + 512×4`).
-* **Команды CDC-консоли:** `help`, `stats`, `sd`, `eject`, `attach`, `ro`, `rw`, `led`, `uptime`, `reboot` / `reboot cold`.
+---
 
-## Сборка
+## Защита встроенной eMMC (`LUN 1`)
+
+Чтобы исключить случайную порчу распаянной eMMC (или системного Linux на ней) со стороны ОС или пользователя — в том числе при всплывающем окне Windows «Отформатировать диск», — для `LUN 1` действует многоступенчатая защита:
+
+1. **После старта и при каждом переподключении USB0:** `MMC1` не инициализируется, `LUN 1` находится в состоянии **`EJECTED` + `READ-ONLY`** (`TEST_UNIT_READY` и `READ_CAPACITY_10` возвращают `NOT_READY 0x3A/0x00`). Windows видит пустой съёмный слот («Нет носителя») и не трогает разделы `ext4`.
+2. **Блокировка загрузки со стороны хоста:** команда `START_STOP_UNIT(load_eject=1, start=1)` для `LUN 1` отклоняется прошивкой — подключить eMMC может только оператор через CDC-консоль.
+3. **Подключение всегда в `READ-ONLY`:** команда **`emmc attach`** инициализирует `MMC1` (`8-bit → 4-bit → 1-bit` SDR, `24 МГц` от `96 МГц`) и экспортирует `LUN 1` строго с флагом защиты от записи (`MODE_SENSE_6 WP=1`, любые `WRITE10` возвращают `DATA_PROTECT 0x27/0x00`).
+4. **Явная разблокировка записи:** голая команда `emmc rw` ничего не меняет и выводит предупреждение; запись открывается только когда `LUN 1` уже подключён и введена явная команда **`emmc rw confirm`** (с кратким переподключением `LUN 1` на `1200 мс` + `UNIT_ATTENTION`, чтобы Windows сбросила кэшированный флаг `WP=1`).
+5. **Автоматический возврат защиты:** `emmc eject`, безопасное извлечение `LUN 1` в ОС, отключение кабеля USB (`tud_umount_cb`) и `reboot` немедленно отсоединяют `LUN 1` и сбрасывают режим обратно в **`READ-ONLY`**.
+
+---
+
+## Команды CDC-консоли
+
+Подключайтесь к появившемуся виртуальному COM-порту (PuTTY, Tera Term, `tio`, `minicom`).
+
+| Команда | Назначение |
+|---|---|
+| `help` | Список команд |
+| `stats` | Счётчики `USB0 DCD` + статистика `LUN0 (microSD)` и `LUN1 (eMMC)` |
+| `sd` / `sd status` | Информация о карте microSD на `MMC0` и состоянии `LUN0` |
+| `eject` / `attach` | Отсоединить / подключить `LUN0 microSD` (алиасы: `sd eject`, `sd attach`) |
+| `ro` / `rw` | Переключить защиту записи `LUN0 microSD` (алиасы: `sd ro`, `sd rw`) |
+| `emmc` / `emmc status` | Состояние `LUN1 eMMC` (`EXT_CSD rev`, сектора, МиБ, ширина шины, режим, счётчики) |
+| `emmc probe` | Инициализировать `MMC1` и показать параметры eMMC **без** подключения `LUN1` к хосту |
+| `emmc attach` | Подключить `LUN1 eMMC` к хосту в режиме **`READ-ONLY`** |
+| `emmc ro` | Вернуть `LUN1 eMMC` в режим **`READ-ONLY`** (с перемонтированием, если подключена) |
+| `emmc rw confirm` | Разблокировать **`READ/WRITE`** на уже подключённой `LUN1 eMMC` *(требует предварительного `emmc attach`)* |
+| `emmc eject` | Отсоединить `LUN1 eMMC` и сбросить режим обратно в **`READ-ONLY`** |
+| `trace` | Вывести в `RTT`/`UART0` кольцевой журнал последних 32 событий CDC/MSC и регистры `EP2`/`EP3` |
+| `led` | Переключить `USR0` |
+| `uptime` | Время работы платы в миллисекундах |
+| `reboot` / `reboot cold` | Отсоединить `LUN0`/`LUN1` и USB0, затем выполнить тёплый / холодный сброс AM335x |
+
+### Типовой сценарий работы с eMMC
+
+```text
+> emmc                # проверка: NOT PROBED | state=EJECTED | mode=READ-ONLY
+> emmc attach         # инициализация MMC1 (8-bit SDR @ 24 MHz), монтаж LUN1 как READ-ONLY
+> emmc rw confirm     # (только если действительно нужна запись) разблокировка READ/WRITE
+> emmc ro             # возврат защиты от записи (например, перед снятием бэкапа)
+> emmc eject          # (после завершения работы) отключение и автовозврат в READ-ONLY
+```
+
+---
+
+## Точки USB0 и аппаратный FIFO
+
+| Точка | Адрес | Направление | Тип | MaxPacketSize (FS / HS) | Назначение |
+|---|---|---|---|---:|---|
+| `EP0` | `0x00` / `0x80` | Двунаправленная | Control | `64 B` / `64 B` | Энумерация, `GET_MAX_LUN` (`1` → 2 LUN), CDC/MSC control |
+| `EP1 IN` | `0x81` | Device → Host | Interrupt | `8 B` / `8 B` | Уведомления CDC ACM |
+| `EP2 OUT / IN` | `0x02` / `0x82` | Host ↔ Device | Bulk | `64 B` / `512 B` | Поток терминала CDC-консоли (`1024 B` RX/TX FIFO) |
+| `EP3 OUT / IN` | `0x03` / `0x83` | Host ↔ Device | Bulk | `64 B` / `512 B` | SCSI `CBW` / `DATA` / `CSW` для `LUN 0` и `LUN 1` |
+
+* Расход аппаратного FIFO: **`328 B`** в Full-Speed и **`2120 B`** в High-Speed (с выравниванием по размеру буфера из 32 КиБ FIFO).
+* Проверка тактирования `usb_clk` выполняется автоматически при каждом `BUS_RESET` (см. [`tests/usb/USB_CLOCK_CHECK.md`](../../tests/usb/USB_CLOCK_CHECK.md)).
+* В `src/hal/USB/tusb_dcd_am335x.cpp` добавлено состояние `Ep0DevState::kStatusOut` (исключающее обгон `STATUS OUT` ранним `SETUP` на High-Speed), а синхронный лог открытия точек убран за `AM335X_DCD_VERBOSE_OPEN`, чтобы `SET_CONFIGURATION` не задерживался на polling-`UART0`.
+
+---
+
+## Сборка и запуск
 
 ```bash
-cmake --preset debug          && cmake --build --preset usb0-cdc-msc-debug
-cmake --preset relwithdebinfo && cmake --build --preset usb0-cdc-msc-relwithdebinfo
-cmake --preset release        && cmake --build --preset usb0-cdc-msc-release
-```
+# Debug (-O0 -g3, RTT + UART0, CFG_TUSB_DEBUG=1 в RTT)
+cmake --preset debug
+cmake --build --preset usb0-cdc-msc-debug
 
-## Расследование: зависание записи больших файлов (16.12.2026)
+# RelWithDebInfo (-Os -g3, RTT + UART0, CFG_TUSB_DEBUG=0)
+cmake --preset relwithdebinfo
+cmake --build --preset usb0-cdc-msc-relwithdebinfo
 
-Исходный аппаратный тест: BBB питается от USB0 mini-B, Windows видит CDC и
-microSD как USB Mass Storage; BOOT (MLO/APP.BIN) работает, а копирование MP3
-размером 7,69 МБ на DATA (exFAT) зависает. Карта в приложении — 4-bit / 25 MHz.
-Отрывок реального лога Release до исправления:
-
-```text
-[   88.382]:    [W][usb0_cm]:   EP3 stall diag: TXCSR=2004 RXCSR=0000 RXCNT=0 TXE=000F RXE=000C EN0=000C000F RAW0=00000000 IN(0:13/13) OUT(1:2560/4096)
-[   88.394]:    [W][usb0_cm]:   EP3 CBW: op=2A dir=00 lba=278336 blks=128 len=65536 rx_done=8192+2560 (pkts=4280 holds=62 drn=62 short=16 empty=0)
-```
-
-Здесь CBW (Command Block Wrapper) объявил SCSI WRITE(10) на 128 секторов
-(64 КиБ). TinyUSB выдаёт его порциями по 4096 байт (64 пакета Full-Speed по
-64 байта). DCD принял 8192 + 2560 = 10752 байта из 65536. Текущий
-OUT-трансфер активен, RX FIFO пуст, ожидающее IRQ отсутствует; TX-трансфер
-не активен. Ожидаемые оставшиеся 54784 байта так и не поступили в DCD.
-Зависание повторялось на разных границах порций; монитор продолжал работать,
-MMC0 не возвращал ошибок (`err=0`), затем Windows неоднократно
-переинициализировала устройство. Это не доказательство ошибки exFAT и не
-подтверждение зависания всей FreeRTOS. MSC экспортирует сырые сектора, а
-разницу между FAT и exFAT обрабатывает ОС компьютера.
-
-### 16.12.2026 — регрессия RX_PARK и очень медленное монтирование
-
-Сравнивались `am335x_bsp_before.zip` (до emmc_probe) и
-`am335x_bsp_current.zip` (последний архив). После предыдущей попытки
-исправления WRITE(10) возник новый отказ уже при чтении, до первой записи.
-Пользователь дважды наблюдал BSOD Windows. Повторять эксперимент на рабочем
-ПК или карте с данными не следует.
-
-Фрагмент реального UART0:
-
-```text
-[    0.575]: USB0 CDC+MSC mounted (full-speed, addr=8, IRQs=37, FIFO=328B)
-[    2.043]: MSC stats: rd=1169 blks wr=0 blks err=0 (IRQs=9790 xfers=568) writes=0 max_write=0 ms
-[    6.060]: EP3 stall diag: TXCSR=2003 RXCSR=0003 RXCNT=0 TXE=000F RXE=000C EN0=0004000F RAW0=00000000 IN(1:0/13) OUT(0:31/31)
-[    6.072]: EP3 RX: parked=1 park=133 release=132 unexpected=0 overflow=0 ...
-[    6.086]: EP3 CBW: op=28 dir=80 lba=264208 blks=8 len=4096 ...
-tr[11] t=1630 RX_PARK csr=0003 cnt=31 xfer=31/31
-tr[14] t=1637 DONE_IN csr=2000 cnt=0 xfer=4096/4096
-tr[15] t=1637 ARM_IN csr=2000 cnt=0 xfer=0/13
-```
-
-Повторная регистрация устройства на 41.914 и 62.203 с ростом bus reset
-2 -> 4 -> 6. На 46.232 повторился тот же stall на READ(10) 512 B, на
-68.402 — на READ CAPACITY(10) 8 B. Показания RX/TX те же; последние 13
-байт — CSW (Command Status Wrapper). TXCSR=0x2003: MODE_TX, FIFONOTEMPTY,
-TXPKTRDY. CSW поставлен в FIFO, но завершение IN не зарегистрировано.
-RXCSR=0x0003 при RXCOUNT=0: уже прочитанный CBW удерживался в RX FIFO самим
-DCD предыдущей версии. MMC0 не сообщал ошибок, SD_busy=0, writes=0.
-Медленное монтирование объясняется длительными повторами/сбросами USB,
-а не измеренной низкой скоростью SD. Причина некорректного завершения CSW
-и Windows stop code ещё требуют аппаратного подтверждения.
-
-### Исправление (первый overlay, USB)
-
-- Удалено искусственное удержание уже прочитанного пакета (RX_PARK/RX_REL).
-  Сначала копируются данные и публикуются счётчики/состояние, затем
-  RXPKTRDY очищается, включая последний пакет порции и CBW.
-- При отсутствии активного буфера остаётся только реально непрочитанный
-  пакет (RX_HOLD). Single-buffer FIFO может принять один такой пакет,
-  следующие OUT ожидают через NAK. При новом arm разрешается IRQ и
-  обслуживается непрочитанный пакет; W1C старого wrapper IRQ происходит
-  до освобождения FIFO.
-- Сохранены one-packet-per-IRQ, проверки переполнения, отказ без записи
-  повреждённого буфера, BOT Reset Recovery, диагностика и отправка
-  task-events за пределами IrqGuard. При CLEAR_FEATURE(HALT) дополнительно
-  отменяется старый IN и очищается его FIFO при наличии ожидающих данных.
-- `packets=acked` ожидается после успешного RX; `held` может расти при
-  приходе следующего OUT до arm. `overflow=0` и `err=0` обязательны.
-  Не используется фиктивное завершение CSW. HS negotiation, буфер MSC,
-  FIFO allocation, тактирование, SD/MMCSD, eMMC и FreeRTOS не менялись.
-- Отдельный overlay FreeRTOS предназначен для независимого эксперимента:
-  пользовательские исправления mask/EOI в текущем проекте сохраняются;
-  см. `examples/freertos/README.md` после его распаковки.
-
-Опорные материалы: [AM335x TRM (SPRUH73Q), peripheral bulk OUT](https://www.ti.com/lit/pdf/spruh73),
-локальный TinyUSB 0.21.0 `src/portable/mentor/musb/dcd_musb.c`.
-USB BOT: CBW (31 B) -> DATA -> CSW (13 B). Ожидание свободного OUT FIFO
-не должно подменять завершение DATA/CSW в IN направлении.
-
-### Безопасная последовательность аппаратных проверок
-
-1. Сначала сохранить образ SD/данные и взять тестовую карту. Не подключать
-   проблемную прошивку снова к рабочей Windows. Новый вариант также
-   экспериментальный; предпочтительно использовать Linux-хост на отдельном
-   ПК. Установить первый overlay поверх корня текущего архива.
-2. Первую сборку оставить FS, 4096 B и RO, без новых изменений FreeRTOS:
-
-```powershell
-cmake --preset release -DAM335X_USB0_HS_NEGOTIATION=OFF -DAM335X_USB0_MSC_BUFFER_SIZE=4096 -DAM335X_USB0_MSC_READ_ONLY=ON
+# Release (-Os -g0, только UART0 без SEGGER_RTT, MLO + APP.BIN = 118 344 байт для microSD)
+cmake --preset release -DAM335X_USB0_HS_NEGOTIATION=ON
 cmake --build --preset usb0-cdc-msc-release
 ```
 
-   Перенести MLO/APP.BIN обычным кардридером при выключенной BBB. Проверить
-   открытие BOOT и DATA, чтение файла с заранее известным SHA256,
-   CDC help/stats и стабильные bus reset/MSC counters. Не включать RW через
-   CDC. Если зависает чтение, снять UART0 и применить отдельно FreeRTOS
-   overlay, повторив тот же тест (без изменения питания/буфера).
-3. Только после стабильного чтения собрать с
-   `-DAM335X_USB0_MSC_READ_ONLY=OFF` и записывать на тестовую SD.
-   Проверить 7,69 МБ, 64 МиБ, 256 МиБ, каталог 1000+ файлов.
-   Безопасно извлечь, затем подключить вновь и сравнить SHA256 файлов
-   источника и назначения. Проверить CDC во время передачи.
-4. Если проблема исходной записи остаётся, отдельный A/B-тест:
-   `-DAM335X_USB0_MSC_BUFFER_SIZE=512`. Ещё один независимый тест — штатное
-   стабилизированное 5 В питание через DC-jack BBB (не через VBUS),
-   USB0 остаётся кабелем передачи данных. USB-only питание ограничено
-   PMIC 500 мА; по возможности измерить VBUS/SYS_5V, а также уточнить
-   бортовое потребление для bMaxPower (дескриптор сейчас 100 мА).
-5. Если Windows уже сохранила minidump, исследовать имеющийся файл из
-   C:\Windows\Minidump, не воспроизводя BSOD специально. При длительном
-   stall на безопасном тестовом хосте обязательны UART0 и при возможности
-   отдельная USB-трасса (на уровне URB либо физическим анализатором).
-   До подтверждения стабильного RW не размещать этот загрузчик в eMMC.
+Для стабильной работы на `1000 МГц` + USB0 + MMC0/MMC1 используйте внешнее питание `5 В`. Переключать `AM335X_USB0_HS_NEGOTIATION` (`ON` ↔ `OFF`) в VS Code можно через `Ctrl+Shift+P` → **`CMake: Edit CMake Cache (UI)`** → **Save**.
 
-### Host-тесты (без BBB)
+---
+
+## Результаты аппаратных испытаний (18 декабря 2026)
+
+Стенд: BeagleBone Black Rev C (`AM3358 @ 1000 МГц`, `VDD_MPU = 1325 мВ`, внешнее питание 5 В), `USB0 High-Speed` (`480 Мбит/с`, `FIFO = 2120 B`), `LUN0` — microSD `SD16G` (`4-bit @ 25 МГц`, `3 903 488` блоков), `LUN1` — встроенная eMMC (`EXT_CSD rev=8`, `8-bit @ 24 МГц`, `7 471 104` блоков = `3648 MiB`). В каждом прогоне проверялись:
+1. Открытие `CDC`-консоли (`COM8`), переходы `emmc probe` → `emmc attach` (`RO`) → `emmc rw confirm` (`RW`) → `emmc ro` (`RO`) → `emmc eject`;
+2. Полный дамп всей eMMC (`3,56 ГиБ`) в `.vhdx` через Rufus (`2 920 448 КБ` во всех трёх конфигурациях);
+3. Запись `~1,3 ГиБ` музыки на `LUN0` (`DATA`, exFAT) с параллельными запросами `stats`/`uptime`/`led` по `COM8` (и фоновым доступом ОС к `LUN1` в `RO`);
+4. Безопасное извлечение, холодное переподключение/перезагрузка и полная рекурсивная сверка `SHA256`.
+
+| Конфигурация | Загрузка / лог | Дамп eMMC `8-bit` (`3,56 ГиБ`) | Запись microSD (`LUN0`) | Холодное чтение SD S2 (`SHA256`) | Итог (`err`, сбросы, целостность) |
+|---|---|---|---|---|---|
+| **Debug `HS=1`** | J-Link / RTT + UART0 | `~9,66 МБ/с` (`~6,6 мин`), `7 474 931` бл. | `2 738 698` бл., `~1,13 МБ/с`, `max_write=193 мс` | `3 283 721` бл., `~2,98 МБ/с` | `err=0`, `reset=1`, `0` MISMATCH, `10,43M` + `3,34M` IRQ |
+| **RelWithDebInfo `HS=1`** | J-Link / RTT + UART0 | **`~10,76 МБ/с`** (`~5,9 мин`), `7 475 544` бл. | `~1,18 МБ/с` *(параллельно с `LUN1`)*, `max_write=194 мс` | `3 283 828` бл., `~3,04 МБ/с` | `err=0`, `reset=1`, `0` MISMATCH |
+| **Release `HS=1`** | microSD `MLO` → `APP.BIN` (`118 344 B`, CRC OK) / UART0 | **`~10,75 МБ/с`** (`~5,9 мин`), `7 476 529` бл. | `2 695 512` бл., `~1,14 МБ/с`, `max_write=190 мс` | `3 283 704` бл., `~3,03 МБ/с` | `err=0`, `reset=1`, `0` MISMATCH, `10,36M` + `3,34M` IRQ |
+
+* **Побайтовая идентичность образов eMMC:** при монтировании `.vhdx` в режиме `ReadOnly` хэш `SHA256` сырых `3 825 205 248` байт (`7 471 104` секторов) полностью совпал между `Debug` и `RelWithDebInfo`:
+  `9C1D02C1A7F672946B53CF3D83E5EFE2A277CCDFD6309734433A32454A6804A4` (`IDENTICAL : True`).
+* **Тепловой режим (теплограмма в `Release` на `uptime ~1694 с` ≈ 28 мин непрерывной работы):** при температуре окружающей среды `22,1 °C` максимальная температура платы (район `AM3358` / `TPS65217` / `DDR3`, без радиатора) составила **`51,4 °C`**.
+
+### Проверка побайтового SHA256 виртуального диска внутри `.vhdx` (PowerShell от администратора)
+
+Сами контейнеры `.vhdx` содержат случайные GUID в заголовке, поэтому сравнивать нужно сырое содержимое смонтированного диска:
+
+```powershell
+function Get-VhdxContentSha256([string]$Path) {
+    $full = (Resolve-Path $Path).Path
+    $img = Mount-DiskImage -ImagePath $full -Access ReadOnly -NoDriveLetter -PassThru
+    try {
+        $disk = $img | Get-Disk
+        $size = [int64]$disk.Size
+        $sha  = [System.Security.Cryptography.SHA256]::Create()
+        $fs   = [System.IO.File]::OpenRead("\\.\PhysicalDrive$($disk.Number)")
+        try {
+            $buf = New-Object byte[] (1MB)
+            $rem = $size
+            while ($rem -gt 0) {
+                $toRead = if ($rem -lt $buf.Length) { [int]$rem } else { $buf.Length }
+                $n = $fs.Read($buf, 0, $toRead)
+                if ($n -le 0) { throw "Unexpected EOF (remaining $rem bytes)" }
+                [void]$sha.TransformBlock($buf, 0, $n, $null, 0)
+                $rem -= $n
+            }
+            [void]$sha.TransformFinalBlock($buf, 0, 0)
+            [BitConverter]::ToString($sha.Hash).Replace('-', '')
+        } finally {
+            $fs.Close()
+            $sha.Dispose()
+        }
+    } finally {
+        Dismount-DiskImage -ImagePath $full | Out-Null
+    }
+}
+```
+
+---
+
+## Хост-тесты (без платы)
 
 ```bash
 bash tests/usb/run_dcd_rx_test.sh
+bash tests/log/run_host_tests.sh
+bash tests/log/check_boot_layout.sh
 ```
-
-GCC 14.2 x86-64, PASS:
-
-- DCD `-O0`, `-Os`: FS 8 МиБ + 64 КиБ, HS 64 КиБ; staged/unread RX,
-  повторное IRQ, short/ZLP, overflow, reset, CBW -> DATA IN 4096/512/8 B
-  -> CSW 13 B, очистка halted IN.
-- Реальный TinyUSB MSC с имитацией транспорта: WRITE(10) и READ(10) по
-  8 МиБ, порции 512 и 4096 B, проверка LBA/байтов/CSW, READ CAPACITY,
-  failed transfer и BOT reset recovery.
-- Regression EP0/CDC, Reset -> SET_ADDRESS -> CDC endpoints -> Deinit.
-- Синтаксическая проверка main.cpp/DCD в конфигурации FreeRTOS.
-
-Это не физические USB/SD тесты и не эмуляция планировщика ARM. ARM toolchain
-14.3.rel1 и clang-format в окружении отсутствовали; требуется реальная
-сборка/проверка на BBB. Правки вручную оформлены близко к корневой
-`.clang-format`.
