@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "BoardInit.hpp"
+#include "DiskTools.hpp"
 #include "FreeRTOS.h"
 #include "hal/MMCSD/Card.hpp"
 #include "hal/MMCSD/MMCSD.hpp"
@@ -648,6 +649,521 @@ void HandleEmmcRwConfirm() noexcept {
         "Run 'emmc ro' or 'emmc eject' when done.\r\n> ");
 }
 
+void CdcPrintBridge(void*, const char* text) noexcept {
+    CdcWriteStr(text);
+}
+
+bool CardReadBridge(void* ctx, uint32_t lba, uint8_t* buf, uint32_t count) noexcept {
+    auto* const card = static_cast<Card*>(ctx);
+    return card != nullptr && card->read_blocks(lba, buf, count) == Status::OK;
+}
+
+bool CardWriteBridge(void* ctx, uint32_t lba, const uint8_t* buf, uint32_t count) noexcept {
+    auto* const card = static_cast<Card*>(ctx);
+    return card != nullptr && card->write_blocks(lba, buf, count) == Status::OK;
+}
+
+bool CardSyncBridge(void* ctx) noexcept {
+    auto* const card = static_cast<Card*>(ctx);
+    return card != nullptr && card->wait_ready() == Status::OK;
+}
+
+size_t Tokenize(char* text, char* argv[], size_t max_args) noexcept {
+    size_t argc = 0;
+    char* p = text;
+    while (*p != '\0' && argc < max_args) {
+        while (*p == ' ' || *p == '\t') {
+            ++p;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        argv[argc++] = p;
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
+            ++p;
+        }
+        if (*p != '\0') {
+            *p++ = '\0';
+        }
+    }
+    return argc;
+}
+
+bool ParseTargetDrive(const char* tok, bool& is_emmc) noexcept {
+    if (std::strcmp(tok, "sd") == 0 || std::strcmp(tok, "mmc0") == 0) {
+        is_emmc = false;
+        return true;
+    }
+    if (std::strcmp(tok, "emmc") == 0 || std::strcmp(tok, "mmc1") == 0) {
+        is_emmc = true;
+        return true;
+    }
+    return false;
+}
+
+bool ParseUint32(const char* tok, uint32_t& out) noexcept {
+    if (tok == nullptr || tok[0] == '\0') {
+        return false;
+    }
+    uint64_t val = 0;
+    for (const char* p = tok; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        val = val * 10u + static_cast<uint64_t>(*p - '0');
+        if (val > 0xFFFFFFFFull) {
+            return false;
+        }
+    }
+    out = static_cast<uint32_t>(val);
+    return true;
+}
+
+// Acquires drive mutex, auto-probes card if needed, enforces EJECTED policy on destructive ops,
+// and fills out a DiskTools::BlockDevice descriptor.
+bool PrepareDiskAccessLocked(bool is_emmc,
+                             bool require_ejected,
+                             DiskTools::BlockDevice& dev_out) noexcept {
+    if (is_emmc) {
+        if (require_ejected && !g_emmc_ejected) {
+            CdcWriteStr(
+                "\r\nRefused: LUN1 eMMC is ATTACHED to host.\r\n"
+                "Safely eject in OS and run 'emmc eject' before modifying partitions/FS.\r\n");
+            return false;
+        }
+        if (!g_emmc_ready) {
+            g_emmc_ready = InitEmmcLocked();
+        }
+        if (!g_emmc_ready) {
+            CdcWriteStr("\r\neMMC (MMC1) is not ready.\r\n");
+            return false;
+        }
+        dev_out = DiskTools::BlockDevice{
+            1u, "LUN1 eMMC (MMC1)", g_emmc_card.block_count(), &g_emmc_card,
+            CardReadBridge, CardWriteBridge, CardSyncBridge};
+        return true;
+    }
+
+    if (require_ejected && !g_sd_ejected) {
+        CdcWriteStr(
+            "\r\nRefused: LUN0 microSD is ATTACHED to host.\r\n"
+            "Safely eject in OS and run 'sd eject' before modifying partitions/FS.\r\n");
+        return false;
+    }
+    if (!g_sd_ready) {
+        g_sd_ready = InitMicroSdLocked();
+    }
+    if (!g_sd_ready) {
+        CdcWriteStr("\r\nmicroSD (MMC0) card not detected.\r\n");
+        return false;
+    }
+    dev_out = DiskTools::BlockDevice{
+        0u, "LUN0 microSD (MMC0)", g_sd_card.block_count(), &g_sd_card,
+        CardReadBridge, CardWriteBridge, CardSyncBridge};
+    return true;
+}
+
+void PrintPartUsage() noexcept {
+    CdcWriteStr(
+        "\r\nPartition / format commands (all destructive ops require EJECTED LUN + 'confirm'):\r\n"
+        "  part list <sd|emmc>                               - inspect MBR / GPT table\r\n"
+        "  part bbb <sd|emmc> confirm                        - BBB layout (prepare_sd_card.py):\r\n"
+        "                                                      p1=128MiB Active FAT32 'BOOT' (1KB clst)\r\n"
+        "                                                      p2=rest exFAT 'DATA'\r\n"
+        "  part single <sd|emmc> <fat16|fat32|exfat> [label] confirm\r\n"
+        "                                                    - 1 partition spanning disk + format\r\n"
+        "  part custom <sd|emmc> <mb1> [mb2] [mb3] [mb4|*] confirm\r\n"
+        "                                                    - write 1..4 MBR slots ('*' = rest)\r\n"
+        "  part type <sd|emmc> <1..4> <fat16|fat32|exfat|linux|hex> [boot|noboot] confirm\r\n"
+        "                                                    - set MBR partition type / active flag\r\n"
+        "  part wipe <sd|emmc> confirm                       - zero LBA 0..2047 + tail backup GPT\r\n"
+        "  mkfs <sd|emmc> <1..4> <fat16|fat32|exfat> [label] confirm\r\n"
+        "                                                    - format one existing MBR partition\r\n"
+        "  Tip: omit 'confirm' on any destructive command for a dry-run preview.\r\n> ");
+}
+
+void HandlePartCommand(char* args[], size_t argc) noexcept {
+    if (argc < 2u || std::strcmp(args[1], "help") == 0) {
+        PrintPartUsage();
+        return;
+    }
+
+    const char* sub = args[1];
+
+    // Shorthand: 'part sd' / 'part emmc' -> 'part list sd|emmc'
+    bool is_emmc = false;
+    if (argc == 2u && ParseTargetDrive(sub, is_emmc)) {
+        const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+        if (!lock.locked()) {
+            CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+            return;
+        }
+        DiskTools::BlockDevice dev{};
+        if (PrepareDiskAccessLocked(is_emmc, false, dev)) {
+            (void)DiskTools::PrintPartitionTable(dev, CdcPrintBridge, nullptr);
+        }
+        CdcWriteStr("> ");
+        return;
+    }
+
+    if (std::strcmp(sub, "list") == 0 || std::strcmp(sub, "show") == 0) {
+        if (argc != 3u || !ParseTargetDrive(args[2], is_emmc)) {
+            CdcWriteStr("\r\nUsage: part list <sd|emmc>\r\n> ");
+            return;
+        }
+        const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+        if (!lock.locked()) {
+            CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+            return;
+        }
+        DiskTools::BlockDevice dev{};
+        if (PrepareDiskAccessLocked(is_emmc, false, dev)) {
+            (void)DiskTools::PrintPartitionTable(dev, CdcPrintBridge, nullptr);
+        }
+        CdcWriteStr("> ");
+        return;
+    }
+
+    if (std::strcmp(sub, "bbb") == 0 || std::strcmp(sub, "prepare") == 0) {
+        if (argc < 3u || argc > 4u || !ParseTargetDrive(args[2], is_emmc)) {
+            CdcWriteStr("\r\nUsage: part bbb <sd|emmc> confirm\r\n> ");
+            return;
+        }
+        const bool confirmed = (argc == 4u && std::strcmp(args[3], "confirm") == 0);
+        if (argc == 4u && !confirmed) {
+            CdcWriteStr("\r\nUsage: part bbb <sd|emmc> confirm\r\n> ");
+            return;
+        }
+
+        const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+        if (!lock.locked()) {
+            CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+            return;
+        }
+        DiskTools::BlockDevice dev{};
+        if (!PrepareDiskAccessLocked(is_emmc, confirmed, dev)) {
+            CdcWriteStr("> ");
+            return;
+        }
+        if (!confirmed) {
+            char msg[320]{};
+            const uint32_t total_mib =
+                static_cast<uint32_t>((uint64_t{dev.block_count} * BLOCK_SIZE) >> 20u);
+            const uint32_t data_mib = (total_mib > 129u) ? (total_mib - 129u) : 0u;
+            std::snprintf(msg,
+                          sizeof(msg),
+                          "\r\n[DRY-RUN] Plan for %s (%lu MiB):\r\n"
+                          "  1) Wipe LBA 0..2047 (MBR/GPT/raw ROM SPL) + tail backup GPT\r\n"
+                          "  2) p1: Active FAT32 'BOOT' @ LBA 2048, 128 MiB (1024 B cluster)\r\n"
+                          "  3) p2: exFAT 'DATA' @ LBA 264192, ~%lu MiB (remaining space)\r\n"
+                          "ALL DATA WILL BE ERASED. Run 'part bbb %s confirm' to execute.\r\n> ",
+                          dev.name,
+                          static_cast<unsigned long>(total_mib),
+                          static_cast<unsigned long>(data_mib),
+                          is_emmc ? "emmc" : "sd");
+            CdcWriteStr(msg);
+            return;
+        }
+
+        LOG_W(kTag, "CLI running 'part bbb' on %s", dev.name);
+        if (DiskTools::FormatBbbLayout(dev, CdcPrintBridge, nullptr)) {
+            CdcWriteStr(is_emmc ? "Next: run 'emmc attach' (RO) then 'emmc rw confirm' to copy files.\r\n> "
+                                : "Next: run 'sd attach' to mount BOOT & DATA on host.\r\n> ");
+        } else {
+            CdcWriteStr("> ");
+        }
+        return;
+    }
+
+    if (std::strcmp(sub, "wipe") == 0) {
+        if (argc < 3u || argc > 4u || !ParseTargetDrive(args[2], is_emmc)) {
+            CdcWriteStr("\r\nUsage: part wipe <sd|emmc> confirm\r\n> ");
+            return;
+        }
+        const bool confirmed = (argc == 4u && std::strcmp(args[3], "confirm") == 0);
+        if (argc == 4u && !confirmed) {
+            CdcWriteStr("\r\nUsage: part wipe <sd|emmc> confirm\r\n> ");
+            return;
+        }
+
+        const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+        if (!lock.locked()) {
+            CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+            return;
+        }
+        DiskTools::BlockDevice dev{};
+        if (!PrepareDiskAccessLocked(is_emmc, confirmed, dev)) {
+            CdcWriteStr("> ");
+            return;
+        }
+        if (!confirmed) {
+            char msg[256]{};
+            std::snprintf(msg,
+                          sizeof(msg),
+                          "\r\n[DRY-RUN] Will zero LBA 0..2047 (1 MiB) and last 33 sectors on %s.\r\n"
+                          "Run 'part wipe %s confirm' to execute.\r\n> ",
+                          dev.name,
+                          is_emmc ? "emmc" : "sd");
+            CdcWriteStr(msg);
+            return;
+        }
+
+        LOG_W(kTag, "CLI running 'part wipe' on %s", dev.name);
+        (void)DiskTools::WipeHeaders(dev, CdcPrintBridge, nullptr);
+        CdcWriteStr("> ");
+        return;
+    }
+
+    if (std::strcmp(sub, "single") == 0) {
+        if (argc < 4u || argc > 6u || !ParseTargetDrive(args[2], is_emmc)) {
+            CdcWriteStr("\r\nUsage: part single <sd|emmc> <fat16|fat32|exfat> [label] confirm\r\n> ");
+            return;
+        }
+        DiskTools::FsKind fs{};
+        if (!DiskTools::ParseFsKind(args[3], fs)) {
+            CdcWriteStr("\r\nUnknown FS (expected fat16, fat32, or exfat)\r\n> ");
+            return;
+        }
+        bool confirmed = false;
+        const char* label = is_emmc ? "EMMC" : "SD";
+        if (argc == 5u) {
+            if (std::strcmp(args[4], "confirm") == 0) {
+                confirmed = true;
+            } else {
+                label = args[4];
+            }
+        } else if (argc == 6u) {
+            label = args[4];
+            if (std::strcmp(args[5], "confirm") != 0) {
+                CdcWriteStr("\r\nUsage: part single <sd|emmc> <fat16|fat32|exfat> [label] confirm\r\n> ");
+                return;
+            }
+            confirmed = true;
+        }
+
+        const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+        if (!lock.locked()) {
+            CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+            return;
+        }
+        DiskTools::BlockDevice dev{};
+        if (!PrepareDiskAccessLocked(is_emmc, confirmed, dev)) {
+            CdcWriteStr("> ");
+            return;
+        }
+        if (!confirmed) {
+            char msg[256]{};
+            std::snprintf(msg,
+                          sizeof(msg),
+                          "\r\n[DRY-RUN] Single %s partition '%s' across all of %s.\r\n"
+                          "Run 'part single %s %s %s confirm' to execute.\r\n> ",
+                          DiskTools::FsKindName(fs),
+                          label,
+                          dev.name,
+                          is_emmc ? "emmc" : "sd",
+                          args[3],
+                          label);
+            CdcWriteStr(msg);
+            return;
+        }
+
+        LOG_W(kTag, "CLI running 'part single %s %s' on %s", args[3], label, dev.name);
+        if (DiskTools::FormatSinglePartition(dev, fs, label, CdcPrintBridge, nullptr)) {
+            CdcWriteStr(is_emmc ? "Next: run 'emmc attach' to expose volume on host.\r\n> "
+                                : "Next: run 'sd attach' to expose volume on host.\r\n> ");
+        } else {
+            CdcWriteStr("> ");
+        }
+        return;
+    }
+
+    if (std::strcmp(sub, "custom") == 0) {
+        if (argc < 4u || !ParseTargetDrive(args[2], is_emmc)) {
+            CdcWriteStr("\r\nUsage: part custom <sd|emmc> <mb1> [mb2] [mb3] [mb4|*] confirm\r\n> ");
+            return;
+        }
+        bool confirmed = false;
+        size_t size_end = argc;
+        if (std::strcmp(args[argc - 1u], "confirm") == 0) {
+            confirmed = true;
+            --size_end;
+        }
+        const size_t nparts = size_end - 3u;
+        if (nparts == 0u || nparts > 4u) {
+            CdcWriteStr("\r\nExpected 1..4 partition sizes in MiB (use '*' or 0 for remaining)\r\n> ");
+            return;
+        }
+        uint32_t sizes_mib[4]{};
+        for (size_t i = 0; i < nparts; ++i) {
+            const char* tok = args[3u + i];
+            if (std::strcmp(tok, "*") == 0 || std::strcmp(tok, "rest") == 0 ||
+                std::strcmp(tok, "0") == 0) {
+                sizes_mib[i] = 0u;
+            } else if (!ParseUint32(tok, sizes_mib[i]) || sizes_mib[i] == 0u) {
+                CdcWriteStr("\r\nInvalid partition size in MiB (positive integer or '*')\r\n> ");
+                return;
+            }
+        }
+
+        const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+        if (!lock.locked()) {
+            CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+            return;
+        }
+        DiskTools::BlockDevice dev{};
+        if (!PrepareDiskAccessLocked(is_emmc, confirmed, dev)) {
+            CdcWriteStr("> ");
+            return;
+        }
+        if (!confirmed) {
+            CdcWriteStr("\r\n[DRY-RUN] Custom MBR table (unformatted slots):\r\n");
+            for (size_t i = 0; i < nparts; ++i) {
+                char line_buf[96]{};
+                if (sizes_mib[i] == 0u) {
+                    std::snprintf(line_buf, sizeof(line_buf), "  p%u: remaining space\r\n",
+                                  unsigned(i + 1u));
+                } else {
+                    std::snprintf(line_buf, sizeof(line_buf), "  p%u: %lu MiB\r\n",
+                                  unsigned(i + 1u), static_cast<unsigned long>(sizes_mib[i]));
+                }
+                CdcWriteStr(line_buf);
+            }
+            CdcWriteStr("Append 'confirm' to write MBR, then format slots with 'mkfs'.\r\n> ");
+            return;
+        }
+
+        LOG_W(kTag, "CLI running 'part custom' (%u parts) on %s", unsigned(nparts), dev.name);
+        (void)DiskTools::WriteCustomPartitions(dev, sizes_mib, nparts, CdcPrintBridge, nullptr);
+        CdcWriteStr("> ");
+        return;
+    }
+
+    if (std::strcmp(sub, "type") == 0) {
+        if (argc < 5u || argc > 7u || !ParseTargetDrive(args[2], is_emmc)) {
+            CdcWriteStr(
+                "\r\nUsage: part type <sd|emmc> <1..4> <fat16|fat32|exfat|linux|hex> [boot|noboot] confirm\r\n> ");
+            return;
+        }
+        uint32_t pnum = 0;
+        uint8_t mbr_type = 0;
+        if (!ParseUint32(args[3], pnum) || pnum < 1u || pnum > 4u ||
+            !DiskTools::ParsePartitionType(args[4], mbr_type)) {
+            CdcWriteStr("\r\nInvalid slot (1..4) or partition type\r\n> ");
+            return;
+        }
+        int8_t boot_ovr = -1;
+        bool confirmed = false;
+        for (size_t i = 5u; i < argc; ++i) {
+            if (std::strcmp(args[i], "boot") == 0 || std::strcmp(args[i], "active") == 0) {
+                boot_ovr = 1;
+            } else if (std::strcmp(args[i], "noboot") == 0 ||
+                       std::strcmp(args[i], "inactive") == 0) {
+                boot_ovr = 0;
+            } else if (std::strcmp(args[i], "confirm") == 0) {
+                confirmed = true;
+            } else {
+                CdcWriteStr("\r\nUnexpected option (expected boot|noboot|confirm)\r\n> ");
+                return;
+            }
+        }
+
+        const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+        if (!lock.locked()) {
+            CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+            return;
+        }
+        DiskTools::BlockDevice dev{};
+        if (!PrepareDiskAccessLocked(is_emmc, confirmed, dev)) {
+            CdcWriteStr("> ");
+            return;
+        }
+        if (!confirmed) {
+            char msg[192]{};
+            std::snprintf(msg,
+                          sizeof(msg),
+                          "\r\n[DRY-RUN] Set %s p%lu type -> 0x%02X (%s). Append 'confirm' to apply.\r\n> ",
+                          dev.name,
+                          static_cast<unsigned long>(pnum),
+                          unsigned(mbr_type),
+                          DiskTools::MbrTypeName(mbr_type));
+            CdcWriteStr(msg);
+            return;
+        }
+
+        LOG_W(kTag, "CLI running 'part type' p%lu -> 0x%02X on %s",
+              static_cast<unsigned long>(pnum), unsigned(mbr_type), dev.name);
+        (void)DiskTools::SetPartitionType(dev, static_cast<uint8_t>(pnum), mbr_type, boot_ovr,
+                                          CdcPrintBridge, nullptr);
+        CdcWriteStr("> ");
+        return;
+    }
+
+    PrintPartUsage();
+}
+
+void HandleMkfsCommand(char* args[], size_t argc) noexcept {
+    bool is_emmc = false;
+    if (argc < 4u || argc > 6u || !ParseTargetDrive(args[1], is_emmc)) {
+        CdcWriteStr("\r\nUsage: mkfs <sd|emmc> <1..4> <fat16|fat32|exfat> [label] confirm\r\n> ");
+        return;
+    }
+    uint32_t pnum = 0;
+    DiskTools::FsKind fs{};
+    if (!ParseUint32(args[2], pnum) || pnum < 1u || pnum > 4u ||
+        !DiskTools::ParseFsKind(args[3], fs)) {
+        CdcWriteStr("\r\nInvalid partition slot (1..4) or FS (fat16|fat32|exfat)\r\n> ");
+        return;
+    }
+
+    bool confirmed = false;
+    const char* label = "";
+    if (argc == 5u) {
+        if (std::strcmp(args[4], "confirm") == 0) {
+            confirmed = true;
+        } else {
+            label = args[4];
+        }
+    } else if (argc == 6u) {
+        label = args[4];
+        if (std::strcmp(args[5], "confirm") != 0) {
+            CdcWriteStr("\r\nUsage: mkfs <sd|emmc> <1..4> <fat16|fat32|exfat> [label] confirm\r\n> ");
+            return;
+        }
+        confirmed = true;
+    }
+
+    const ScopedMutex lock(is_emmc ? g_emmc_mutex : g_sd_mutex);
+    if (!lock.locked()) {
+        CdcWriteStr("\r\nDrive mutex timeout\r\n> ");
+        return;
+    }
+    DiskTools::BlockDevice dev{};
+    if (!PrepareDiskAccessLocked(is_emmc, confirmed, dev)) {
+        CdcWriteStr("> ");
+        return;
+    }
+    if (!confirmed) {
+        char msg[224]{};
+        std::snprintf(msg,
+                      sizeof(msg),
+                      "\r\n[DRY-RUN] Format %s p%lu as %s (label='%s').\r\n"
+                      "Append 'confirm' to execute.\r\n> ",
+                      dev.name,
+                      static_cast<unsigned long>(pnum),
+                      DiskTools::FsKindName(fs),
+                      label[0] != '\0' ? label : "-");
+        CdcWriteStr(msg);
+        return;
+    }
+
+    LOG_W(kTag, "CLI running 'mkfs' p%lu %s label='%s' on %s",
+          static_cast<unsigned long>(pnum), DiskTools::FsKindName(fs), label, dev.name);
+    CdcWriteStr("\r\n");
+    (void)DiskTools::FormatPartition(dev, static_cast<uint8_t>(pnum), fs, label, 0u,
+                                     CdcPrintBridge, nullptr);
+    CdcWriteStr("> ");
+}
+
 void HandleCommand(char* raw_cmd) noexcept {
     // Trim leading/trailing ASCII spaces.
     while (*raw_cmd == ' ') {
@@ -679,6 +1195,9 @@ void HandleCommand(char* raw_cmd) noexcept {
             "  emmc ro         - lock LUN1 eMMC back to READ-ONLY\r\n"
             "  emmc rw confirm - unlock READ/WRITE on attached LUN1 eMMC\r\n"
             "  emmc eject      - detach LUN1 eMMC and reset mode to READ-ONLY\r\n"
+            "  part            - MBR partition tool (type 'part help' for subcommands)\r\n"
+            "  part bbb <sd|emmc> confirm - BBB layout (128MiB FAT32 BOOT + exFAT DATA)\r\n"
+            "  mkfs <sd|emmc> <1..4> <fat16|fat32|exfat> [label] confirm - format slot\r\n"
             "  trace           - dump recent CDC/MSC USB event trace to RTT/UART0\r\n"
             "  led             - toggle USR0\r\n"
             "  uptime          - system uptime in ms\r\n"
@@ -850,6 +1369,24 @@ void HandleCommand(char* raw_cmd) noexcept {
         return;
     }
 
+    if (std::strcmp(cmd, "part") == 0 || std::strncmp(cmd, "part ", 5u) == 0 ||
+        std::strcmp(cmd, "mkfs") == 0 || std::strncmp(cmd, "mkfs ", 5u) == 0) {
+        char cmd_copy[128]{};
+        std::snprintf(cmd_copy, sizeof(cmd_copy), "%s", cmd);
+        char* argv[10]{};
+        const size_t argc = Tokenize(cmd_copy, argv, 10u);
+        if (argc > 0u) {
+            if (std::strcmp(argv[0], "part") == 0) {
+                HandlePartCommand(argv, argc);
+                return;
+            }
+            if (std::strcmp(argv[0], "mkfs") == 0) {
+                HandleMkfsCommand(argv, argc);
+                return;
+            }
+        }
+    }
+
     std::snprintf(reply, sizeof(reply), "\r\nUnknown command '%s' (type 'help')\r\n> ", cmd);
     CdcWriteStr(reply);
 }
@@ -894,7 +1431,7 @@ void UsbDeviceTask(void* param) {
 
 void CdcConsoleTask(void* param) {
     (void)param;
-    char line[96]{};
+    char line[128]{};
     size_t line_len = 0;
     bool was_connected = false;
     bool prev_was_cr = false;
@@ -1545,7 +2082,7 @@ int main() {
     }
 
     const BaseType_t ok_usb = xTaskCreate(UsbDeviceTask, "UsbComp", 4096, nullptr, 3, nullptr);
-    const BaseType_t ok_cdc = xTaskCreate(CdcConsoleTask, "CdcCli", 2048, nullptr, 2, nullptr);
+    const BaseType_t ok_cdc = xTaskCreate(CdcConsoleTask, "CdcCli", 3072, nullptr, 2, nullptr);
     const BaseType_t ok_mon = xTaskCreate(MonitorTask, "Monitor", 1024, nullptr, 1, nullptr);
 
     if (ok_usb != pdPASS || ok_cdc != pdPASS || ok_mon != pdPASS) {
