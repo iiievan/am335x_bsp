@@ -6,6 +6,7 @@
 #include "BoardInit.hpp"
 #include "DiskTools.hpp"
 #include "FreeRTOS.h"
+#include "hal/BootControl.hpp"
 #include "hal/MMCSD/Card.hpp"
 #include "hal/MMCSD/MMCSD.hpp"
 #include "hal/USB/UsbTypes.hpp"
@@ -57,10 +58,7 @@ constexpr uint8_t kLunSd = 0u;
 constexpr uint8_t kLunEmmc = 1u;
 constexpr uint8_t kLunCount = 2u;
 
-// AM335x TRM Table 8-193: PRM_DEVICE.PRM_RSTCTRL (base 0x44E0_0F00, mapped in Device MMU region).
-constexpr uintptr_t kPrmRstCtrlAddr = 0x44E0'0F00u;
-constexpr uint32_t kPrmRstGlobalWarmSw = 1u << 0;
-constexpr uint32_t kPrmRstGlobalColdSw = 1u << 1;
+
 
 // LUN 0: microSD on MMC0 (auto-probed at boot, attached if present).
 mmcsd0_t g_mmc0;
@@ -382,11 +380,7 @@ void CdcWriteStr(const char* text) noexcept {
     RecordEvent(EventKind::kCdcTx, 0u, static_cast<uint16_t>(len), static_cast<uint32_t>(sent));
 }
 
-void TriggerBoardReset(bool cold) noexcept {
-    CdcWriteStr(cold ? "\r\nDetaching LUN0/LUN1 + USB0 and issuing AM335x COLD reset...\r\n"
-                     : "\r\nDetaching LUN0/LUN1 + USB0 and issuing AM335x WARM reset...\r\n");
-    LOG_I(kTag, "CDC CLI requested %s reset", cold ? "COLD" : "WARM");
-
+void DetachAllForReset() noexcept {
     // Gracefully detach both media and re-lock eMMC to RO before disconnecting USB0.
     {
         const ScopedMutex lock_sd(g_sd_mutex);
@@ -402,12 +396,33 @@ void TriggerBoardReset(bool cold) noexcept {
     vTaskDelay(pdMS_TO_TICKS(150));
     tud_disconnect();
     vTaskDelay(pdMS_TO_TICKS(150));
+}
 
-    HAL::USB::DataSyncBarrier();
-    auto* const prm_rstctrl = reinterpret_cast<volatile uint32_t*>(kPrmRstCtrlAddr);
-    *prm_rstctrl = cold ? kPrmRstGlobalColdSw : kPrmRstGlobalWarmSw;
-    HAL::USB::DataSyncBarrier();
-    for (;;) {}
+void TriggerBoardReset(bool cold) noexcept {
+    CdcWriteStr(cold ? "\r\nDetaching LUN0/LUN1 + USB0 and issuing AM335x COLD reset...\r\n"
+                     : "\r\nDetaching LUN0/LUN1 + USB0 and issuing AM335x WARM reset...\r\n");
+    LOG_I(kTag, "CDC CLI requested %s reset", cold ? "COLD" : "WARM");
+    DetachAllForReset();
+    if (cold) {
+        HAL::BootControl::TriggerColdReset();
+    } else {
+        HAL::BootControl::TriggerWarmReset();
+    }
+}
+
+void TriggerJtagDebugBoot() noexcept {
+    if (!HAL::BootControl::RequestJtagDebugOnNextBoot()) {
+        LOG_E(kTag, "Failed to arm RTC_SCRATCH0/1 for JTAG debug mode");
+        CdcWriteStr(
+            "\r\nError: failed to write/verify RTC_SCRATCH0/1 (aborting reset).\r\n> ");
+        return;
+    }
+    LOG_I(kTag, "CDC CLI armed RTC_SCRATCH0/1 -> issuing WARM reset into MLO JTAG debug mode");
+    CdcWriteStr(
+        "\r\nRTC_SCRATCH0/1 armed for MLO JTAG debug mode ('CCCC' on UART0, WDT1 OFF, DDR untouched).\r\n"
+        "Detaching LUN0/LUN1 + USB0 and issuing AM335x WARM reset...\r\n");
+    DetachAllForReset();
+    HAL::BootControl::TriggerWarmReset();
 }
 
 void PrintSdInfo() noexcept {
@@ -1201,7 +1216,8 @@ void HandleCommand(char* raw_cmd) noexcept {
             "  trace           - dump recent CDC/MSC USB event trace to RTT/UART0\r\n"
             "  led             - toggle USR0\r\n"
             "  uptime          - system uptime in ms\r\n"
-            "  reboot          - warm SoC reset (or 'reboot cold' for cold reset)\r\n> ");
+            "  debug / jtag    - arm RTC_SCRATCH0 and warm-reset into MLO JTAG debug ('CCCC')\r\n"
+            "  reboot          - warm SoC reset ('reboot cold' or 'reboot debug')\r\n> ");
         return;
     }
 
@@ -1356,6 +1372,12 @@ void HandleCommand(char* raw_cmd) noexcept {
     if (std::strcmp(cmd, "led") == 0) {
         Board::USR0.toggle();
         CdcWriteStr("\r\nUSR0 toggled\r\n> ");
+        return;
+    }
+
+    if (std::strcmp(cmd, "debug") == 0 || std::strcmp(cmd, "jtag") == 0 ||
+        std::strcmp(cmd, "reboot debug") == 0) {
+        TriggerJtagDebugBoot();
         return;
     }
 

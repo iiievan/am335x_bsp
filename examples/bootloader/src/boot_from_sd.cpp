@@ -1,7 +1,9 @@
 #include "boot_from_sd.hpp"
 
+#include "BoardInit.hpp"
 #include "boot_image.hpp"
 #include "ff.h"
+#include "hal/BootControl.hpp"
 #include "hal/INTC.hpp"
 #include "hal/sysTimer.hpp"
 #include "log/log.h"
@@ -9,12 +11,21 @@
 
 namespace {
 constexpr char tag[] = "sd_boot";
-constexpr char drive[] = "0:";
-constexpr char image_path[] = "0:/APP.BIN";
 constexpr UINT chunk_size = 4096u;
+
+struct BootTarget {
+    const char* drive;
+    const char* image_path;
+    const char* label;
+};
+
+constexpr BootTarget kTargetMmc0{"0:", "0:/APP.BIN", "MMC0 (microSD)"};
+constexpr BootTarget kTargetMmc1{"1:", "1:/APP.BIN", "MMC1 (eMMC)"};
 
 struct Volume {
     FATFS fs{};
+    const char* drive;
+    explicit Volume(const char* drv) noexcept : drive(drv) {}
     ~Volume() { (void)f_mount(nullptr, drive, 0); }
 };
 
@@ -57,27 +68,27 @@ bool read_image(FIL& file) noexcept {
     return true;
 }
 
-bool load_application() noexcept {
-    Volume volume;
-    LOG_I(tag, "Mounting microSD on MMC0");
-    FRESULT result = f_mount(&volume.fs, drive, 1);
+bool try_load_from(const BootTarget& target) noexcept {
+    Volume volume(target.drive);
+    LOG_I(tag, "Mounting %s (%s)", target.label, target.drive);
+    FRESULT result = f_mount(&volume.fs, target.drive, 1);
     if (result != FR_OK) {
-        LOG_E(tag, "microSD mount failed (FatFs %u)", unsigned(result));
+        LOG_W(tag, "%s mount failed (FatFs %u)", target.label, unsigned(result));
         return false;
     }
 
-    LOG_I(tag, "FAT mounted; opening %s", image_path);
+    LOG_I(tag, "FAT mounted on %s; opening %s", target.label, target.image_path);
     FIL file{};
-    result = f_open(&file, image_path, FA_READ);
+    result = f_open(&file, target.image_path, FA_READ);
     if (result != FR_OK) {
-        LOG_E(tag, "Cannot open %s (FatFs %u)", image_path, unsigned(result));
+        LOG_W(tag, "Cannot open %s (FatFs %u)", target.image_path, unsigned(result));
         return false;
     }
 
     const bool loaded = read_image(file);
     result = f_close(&file);
     if (result != FR_OK) {
-        LOG_E(tag, "Cannot close APP.BIN (FatFs %u)", unsigned(result));
+        LOG_E(tag, "Cannot close %s (FatFs %u)", target.image_path, unsigned(result));
         return false;
     }
     return loaded;
@@ -100,8 +111,27 @@ bool load_application() noexcept {
 }  // namespace
 
 void Boot::start_from_sd() noexcept {
-    if (!load_application()) return;
+    const auto& rom = EXAMPLES::GetRomBootInfo();
+    if (rom.valid) {
+        LOG_I(tag,
+              "ROM boot source: %s (dev=0x%02X, rst=0x%02X)",
+              HAL::BootControl::BootSourceName(rom.source),
+              unsigned(rom.raw_device),
+              unsigned(rom.reset_reason));
+    } else {
+        LOG_I(tag, "ROM boot source: unavailable (direct JTAG start); defaulting to MMC0 -> MMC1");
+    }
 
-    LOG_I(tag, "APP.BIN CRC OK; starting application at 0x80000000");
-    jump_to_application();
+    const bool prefer_emmc = (rom.source == HAL::BootControl::BootSource::kMmc1);
+    const BootTarget order[2] = {
+        prefer_emmc ? kTargetMmc1 : kTargetMmc0,
+        prefer_emmc ? kTargetMmc0 : kTargetMmc1,
+    };
+    for (const auto& candidate : order) {
+        if (try_load_from(candidate)) {
+            LOG_I(tag, "APP.BIN CRC OK from %s; starting application at 0x80000000",
+                  candidate.label);
+            jump_to_application();
+        }
+    }
 }

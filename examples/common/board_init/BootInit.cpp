@@ -12,6 +12,7 @@
 #include "ddr_calibration.hpp"
 #include "ddr_lab_profile.hpp"
 #endif
+#include "hal/BootControl.hpp"
 #include "hal/INTC.hpp"
 #include "hal/boards/beaglebone_black.hpp"
 #include "hal/sysTimer.hpp"
@@ -26,6 +27,7 @@
 #define DLY_100US (10160)  // 11830
 
 extern "C" {
+extern uint32_t am335x_rom_boot_params_ptr;
 void Entry(void);
 void UndefInstHandler(void);
 void SVC_Handler(void);
@@ -60,10 +62,118 @@ static void per_pll_init();
 static bool ddr_pll_init();
 static void interface_clocks_init();
 static bool ddr_init();
-#if AM335X_BOOT_DDR_LAB
-static bool stop_lab_watchdog() noexcept;
-#else
+#if !AM335X_BOOT_DDR_LAB
 static bool ddr_check();
+#endif
+
+#ifndef AM335X_BOOT_UART_BREAK_MS
+#define AM335X_BOOT_UART_BREAK_MS 350u
+#endif
+
+static HAL::BootControl::RomBootInfo g_rom_boot_info{};
+
+const HAL::BootControl::RomBootInfo& EXAMPLES::GetRomBootInfo() noexcept {
+    return g_rom_boot_info;
+}
+
+static void boot_busy_wait_ms(uint32_t ms) noexcept {
+#if defined(__arm__)
+    // With I-Cache OFF in MLO at ~500 MHz (TI ROM default MPU PLL), 2-instruction loop ~20 ns/iter.
+    while (ms-- > 0u) {
+        uint32_t loops = 50000u;
+        __asm volatile(
+            "1:\n\t"
+            "subs %0, %0, #1\n\t"
+            "bne 1b\n\t"
+            : "+r"(loops)
+            :
+            : "cc");
+    }
+#else
+    (void)ms;
+#endif
+}
+
+#if !AM335X_BOOT_DDR_LAB
+[[noreturn]] static void enter_jtag_debug_park(const char* reason) noexcept {
+    // Keep IRQs/FIQs masked, MMU/caches OFF, WDT1 OFF, and DDR3 untouched so J-Link / Ozone
+    // (AM335x_DDR_Init.jlinkscript) can initialize PLL/DDR and load any ELF cleanly.
+    (void)HAL::BootControl::DisableWatchdog1();
+
+#if AM335X_BOOT_LOG_UART
+    auto& uart0 = Board::get_uart0();
+    uart0.put_string(const_cast<char*>("\r\n=== MLO JTAG DEBUG MODE (SRAM, WDT1 OFF, DDR untouched) ===\r\n"));
+    uart0.put_string(const_cast<char*>("Trigger: "));
+    uart0.put_string(const_cast<char*>(reason));
+    uart0.put_string(const_cast<char*>("\r\nReady for J-Link / Ozone. Sending 'C' (press 'r' to reboot)...\r\n"));
+#else
+    (void)reason;
+#endif
+
+    Board::USR0.set();
+    Board::USR1.clear();
+    Board::USR2.set();
+    Board::USR3.clear();
+
+    uint32_t phase = 0u;
+    for (;;) {
+        if ((phase % 4u) == 0u) {
+#if AM335X_BOOT_LOG_UART
+            Board::get_uart0().put_char('C');
+#endif
+        }
+        Board::USR0.toggle();
+        Board::USR1.toggle();
+        Board::USR2.toggle();
+        Board::USR3.toggle();
+        ++phase;
+
+        for (uint32_t step = 0; step < 25u; ++step) {
+            boot_busy_wait_ms(10u);
+#if AM335X_BOOT_LOG_UART
+            auto& uart0 = Board::get_uart0();
+            while (uart0.rx_data_available()) {
+                const char ch = uart0.get_char();
+                if (ch == 'r' || ch == 'R') {
+                    uart0.put_string(const_cast<char*>("\r\nRebooting via WARM reset...\r\n"));
+                    boot_busy_wait_ms(20u);
+                    HAL::BootControl::TriggerWarmReset();
+                }
+            }
+#endif
+        }
+    }
+}
+
+static bool poll_uart_debug_break(uint32_t window_ms) noexcept {
+#if AM335X_BOOT_LOG_UART && AM335X_BOOT_FROM_SD
+    if (window_ms == 0u) {
+        return false;
+    }
+    auto& uart0 = Board::get_uart0();
+    auto is_break_key = [](char ch) noexcept -> bool {
+        return ch == 0x03 || ch == 'd' || ch == 'D' || ch == 'c' || ch == 'C';
+    };
+    while (uart0.rx_data_available()) {
+        if (is_break_key(uart0.get_char())) {
+            return true;
+        }
+    }
+    uart0.put_string(const_cast<char*>("\r\nMLO: press 'd' or Ctrl+C for JTAG debug...\r\n"));
+    for (uint32_t elapsed = 0; elapsed < window_ms; elapsed += 10u) {
+        boot_busy_wait_ms(10u);
+        while (uart0.rx_data_available()) {
+            if (is_break_key(uart0.get_char())) {
+                return true;
+            }
+        }
+    }
+    return false;
+#else
+    (void)window_ms;
+    return false;
+#endif
+}
 #endif
 
 extern HAL::TIMERS::sysTimer<SYST_t> sys_time;
@@ -159,6 +269,9 @@ static void rtt_cache_clean() {
 #endif
 
 bool EXAMPLES::InitBootBoard() {
+    // Capture TI ROM Booting Parameters (r0) before copy_vector_table() touches 0x4030FC00.
+    g_rom_boot_info = HAL::BootControl::ParseRomBootParams(am335x_rom_boot_params_ptr);
+
     copy_vector_table();
 
 #if AM335X_BOOT_LOG_RTT
@@ -175,52 +288,54 @@ bool EXAMPLES::InitBootBoard() {
     rtt_cache_clean();
 #endif
 
-#if !AM335X_BOOT_DDR_LAB
-    mpu_pll_init();
-#endif
     core_pll_init();
     per_pll_init();
-
-#if AM335X_BOOT_DDR_LAB
     interface_clocks_init();
-    if (!stop_lab_watchdog()) {
-        LOG_E(TAG, "DDR lab: WDT1 stop failed");
+
+    // Disable TI ROM's WDT1 cleanly (TRM §20.4.3.8) before any JTAG debug park or DDR bring-up.
+    if (!HAL::BootControl::DisableWatchdog1()) {
+        LOG_E(TAG, "WDT1 stop failed");
+#if AM335X_BOOT_DDR_LAB
         return false;
+#endif
     }
+
+    Board::init_user_leds();
+
+#if AM335X_BOOT_LOG_UART
+    Board::get_uart0().init_polling();
+#endif
+
+#if !AM335X_BOOT_DDR_LAB
+    // Early JTAG debug entry BEFORE touching MPU/DDR PLLs, EMIF0, VTP, or enabling IRQs.
+    if (HAL::BootControl::ConsumeJtagDebugRequest()) {
+        enter_jtag_debug_park("RTC_SCRATCH0 ('debug' CLI)");
+    }
+    if (poll_uart_debug_break(AM335X_BOOT_UART_BREAK_MS)) {
+        enter_jtag_debug_park("UART0 break key");
+    }
+    mpu_pll_init();
+#else
     LOG_I(TAG, "DDR lab: locking DDR DPLL");
 #endif
 
     if (!ddr_pll_init()) return false;
-
-#if !AM335X_BOOT_DDR_LAB
-    interface_clocks_init();
-#endif
 
 #if AM335X_BOOT_LOG_RTT
     LOG_CHECK_MODULE_SIZE(REGS::INTC::AM335x_INTC_Type, 0x2FC);
     LOG_CHECK_MODULE_SIZE(REGS::DMTIMER::AM335x_DMTIMER_Type, 0x58);
     LOG_CHECK_MODULE_SIZE(REGS::DMTIMER1MS::AM335x_DMTIMER1MS_Type, 0x58);
     LOG_CHECK_MODULE_SIZE(REGS::RTC::AM335x_RTC_Type, 0x9C);
+    LOG_CHECK_MODULE_SIZE(REGS::UART::AM335x_UART_Type, 0x84);
 #endif
     HAL::INTC::init();             // Initializing the ARM Interrupt Controller.
     HAL::TIMERS::sys_time.init();  // setup system timer for 1ms interrupt
-
-    Board::init_user_leds();
-
-#if AM335X_BOOT_LOG_RTT
-    LOG_CHECK_MODULE_SIZE(REGS::UART::AM335x_UART_Type, 0x84);
-#endif
-
-#if AM335X_BOOT_LOG_UART
-    Board::get_uart0().init_polling();
-#endif
 
     HAL::INTC::master_IRQ_enable();
 
 #if AM335X_BOOT_LOG_UART
     Board::get_uart0().put_string((char*)"\r\nbootloader started... \r\n");
     Board::get_uart0().put_string((char*)"UART0 initialized... \r\n");
-
 #endif
     if (!ddr_init()) return false;
 
@@ -367,29 +482,7 @@ static void interface_clocks_init() {
     per.L3S_CLKSTCTRL.b.CLKTRCTRL = SW_WKUP;
 }
 
-#if AM335X_BOOT_DDR_LAB
-static bool stop_lab_watchdog() noexcept {
-    using namespace REGS::PRCM;
-    auto& clock = AM335x_CM_WKUP->WDT1_CLKCTRL;
-    clock.b.MODULEMODE = MODULEMODE_ENABLE;
-    for (unsigned retry = 0; clock.b.IDLEST != IDLEST_FUNC; ++retry) {
-        if (retry == 1'000'000u) return false;
-    }
 
-    auto& watchdog = *REGS::WDT::AM335x_WDT1;
-    const auto wait_for_write = [&watchdog]() noexcept {
-        for (unsigned retry = 0; retry < 1'000'000u; ++retry) {
-            if (!watchdog.WWPS.b.W_PEND_WSPR) return true;
-        }
-        return false;
-    };
-    if (!wait_for_write()) return false;
-    watchdog.WSPR.reg = 0xAAAAu;
-    if (!wait_for_write()) return false;
-    watchdog.WSPR.reg = 0x5555u;
-    return wait_for_write();
-}
-#endif
 
 static bool ddr_init() {
     using namespace REGS::CONTROL_MODULE;

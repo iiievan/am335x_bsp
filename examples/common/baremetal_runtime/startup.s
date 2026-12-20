@@ -31,6 +31,7 @@
 .code 32
 
 Entry:
+    MOV r10, r0                   @ Preserve TI ROM Booting Parameters pointer (r0)
     MRS r0, cpsr
     ORR r0, r0, #(I_BIT | F_BIT)
     MSR cpsr_c, r0
@@ -123,6 +124,10 @@ clear_bss:
     CMP r0, r1
     BLO clear_bss
 
+    @ Save preserved TI ROM Booting Parameters pointer (r10) after BSS clear
+    LDR r0, =am335x_rom_boot_params_ptr
+    STR r10, [r0]
+
     @ === Вызов C++ конструкторов ===
     LDR r0, =__libc_init_array
     BLX r0
@@ -152,5 +157,11 @@ dcache_loop2:
     BGE dcache_loop1
     DSB
     BX lr
+
+.section .bss
+.align 2
+.global am335x_rom_boot_params_ptr
+am335x_rom_boot_params_ptr:
+    .word 0
 
 .end

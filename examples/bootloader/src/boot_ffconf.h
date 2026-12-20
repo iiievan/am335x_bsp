@@ -1,6 +1,6 @@
 #pragma once
 
-/* FatFs R0.16, one read-only FAT volume on microSD. APP.BIN uses an 8.3 name. */
+/* FatFs R0.16, read-only FAT on MMC0 (0:) and MMC1 eMMC (1:). APP.BIN uses an 8.3 name. */
 #define FFCONF_DEF 80386
 #define FF_FS_READONLY 1
 #define FF_FS_MINIMIZE 3
@@ -15,7 +15,7 @@
 #define FF_CODE_PAGE 437
 #define FF_USE_LFN 0
 #define FF_FS_RPATH 0
-#define FF_VOLUMES 1
+#define FF_VOLUMES 2
 #define FF_STR_VOLUME_ID 0
 #define FF_MULTI_PARTITION 0
 #define FF_MIN_SS 512

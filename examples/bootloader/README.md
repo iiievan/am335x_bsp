@@ -45,3 +45,32 @@ Use the argument `ddr_lab` to attach to a running DDR Lab session.
 [OpenOCD and GDB quick reference](../../OPENOCD_GDB.md).
 
 ![BBB connections](./pictures/connections.jpg)
+
+## Dual-media boot (`MMC1` eMMC + `MMC0` microSD)
+
+`startup.s` preserves the TI ROM `Booting Parameters Structure` pointer (`r0`)
+across BSS initialization into `am335x_rom_boot_params_ptr`. `MLO` reads
+`Current Booting Device` (`offset +8`: `0x08` = `MMC0` microSD, `0x09` = `MMC1`
+eMMC) before copying the vector table and loads `APP.BIN` from the same
+controller that booted `MLO`, automatically falling back to the second MMC
+controller if needed. This enables fully standalone booting from onboard eMMC
+even with the microSD slot empty.
+
+## JTAG Debug Park (`CCCC` without pressing `S2`)
+
+Before touching `DPLL_DDR`, `EMIF0`, `VTP`, or enabling IRQs, `MLO` disables
+`WDT1` (TRM §20.4.3.8) and checks two triggers:
+
+1. **One-shot `RTC_SCRATCH0/1` handoff (`0x4A544147` / `~0x4A544147`):** armed
+   by the `debug` / `jtag` command in the `usb0_cdc_msc` CDC console prior to a
+   Warm Reset (`PRM_RSTCTRL.RST_GLOBAL_WARM_SW`). Immediately cleared on entry
+   so the next reset boots normally.
+2. **UART0 break window (`AM335X_BOOT_UART_BREAK_MS`, default `350 ms`):**
+   pressing `d`, `c`, or `Ctrl+C` on `UART0` (`115200 8N1`) during startup also
+   parks `MLO` in SRAM (useful when recovering a broken `APP.BIN` under a
+   Replicape cape that blocks `S2`).
+
+While parked in SRAM, `MLO` keeps `WDT1` disabled, leaves DDR3 uninitialized
+for `tools/AM335x_DDR_Init.jlinkscript`, prints `'C'` every ~1 s on `UART0`,
+toggles `USR0..USR3` in an alternating pattern, and accepts `'r'` on `UART0` to
+issue a Warm Reset back into normal boot.
