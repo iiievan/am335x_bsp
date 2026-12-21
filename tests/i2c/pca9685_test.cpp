@@ -1,3 +1,4 @@
+#include "../../examples/i2c_eeprom/src/PwmStair.hpp"
 // Host unit test for DRIVERS::PWM::Pca9685 using an in-memory PCA9685 register model.
 #include <array>
 #include <cassert>
@@ -146,6 +147,8 @@ Result Master::transfer(uint8_t address,
 }  // namespace HAL::I2C
 
 int main() {
+    static_assert(RC::BenchStep(100,150) && RC::BenchStep(300,250));
+    static_assert(!RC::BenchStep(100,300) && !RC::BenchStep(300,350) && !RC::BenchStep(100,50));
     using Bus = HAL::I2C::Master;
     static_assert(!Bus::AllowsAddress(0x7F, Bus::AddressPolicy::Standard));
     static_assert(!Bus::AllowsAddress(0, Bus::AddressPolicy::Standard));
@@ -165,12 +168,12 @@ int main() {
     // TMC2100 with R_SENSE = 0.10 Ohm, Vdd = 5.0 V:
     // 500 mA RMS -> VREF ~= 663 mV -> ticks ~= 543 / 4096
     static_assert(Pca9685::Tmc2100VrefMvForCurrentMa(500u, RC::kTmcRsenseMohm) == 663u);
-    static_assert(Pca9685::Tmc2100DutyTicksForCurrentMa(500u, RC::kTmcRsenseMohm, RC::kPcaVddMv) == 543u);
+    static_assert(Pca9685::Tmc2100DutyTicksForCurrentMa(500u, RC::kTmcRsenseMohm, 5000u) == 543u);
     // 1200 mA RMS -> VREF ~= 1591 mV -> ticks ~= 1303 / 4096
     static_assert(Pca9685::Tmc2100VrefMvForCurrentMa(1200u, RC::kTmcRsenseMohm) == 1591u);
     // Safety clamp: excessive current must never exceed 2500 mV (2048 ticks @ 5V)
     static_assert(Pca9685::Tmc2100VrefMvForCurrentMa(3000u, RC::kTmcRsenseMohm) == 2500u);
-    static_assert(Pca9685::Tmc2100DutyTicksForCurrentMa(3000u, RC::kTmcRsenseMohm, RC::kPcaVddMv) == 2048u);
+    static_assert(Pca9685::Tmc2100DutyTicksForCurrentMa(3000u, RC::kTmcRsenseMohm, 5000u) == 2048u);
 
     // 2. SoftwareReset + Init sequence on RepliClay v1.0 address (0x7F)
     g_chip.Reset();
@@ -200,7 +203,7 @@ int main() {
     assert(pwm.SetChannelDutyTicks(RC::Ch(RC::Channel::kIrefX), iref_x_ticks) == Status::Ok);
     uint16_t on_t = 0, off_t = 0;
     assert(pwm.GetChannelRaw(RC::Ch(RC::Channel::kIrefX), on_t, off_t) == Status::Ok);
-    assert(on_t == 0u && off_t == 543u);
+    assert(on_t == 0u && off_t == (RC::kPcaVddMv == 5000 ? 109u : 165u));
 
     assert(pwm.SetChannelDutyPermille(RC::Ch(RC::Channel::kFan0), 1000u) == Status::Ok);
     assert(pwm.GetChannelRaw(RC::Ch(RC::Channel::kFan0), on_t, off_t) == Status::Ok);
@@ -221,12 +224,39 @@ int main() {
     assert(pwm.ReadReg(Pca9685::Reg::kPreScale, pre) == Status::Ok);
     assert(pre == 30u);
 
+    // DD27 pin walk. Independent pin/LED and voltage expectations.
+    Pca9685::Config bench{};
+    bench.enable_all_call = false;
+    assert(pwm.Init(bench).ok);
+    uint8_t channel = 0;
+    assert(DD27::program(pwm, channel) == Status::Ok);
+    assert(DD27::verify(pwm, channel) == Status::Ok);
+    constexpr unsigned pins[] = {9,10,11,13,15,16,17,18,19,20,21,22};
+    unsigned index = 0;
+    for (unsigned led = 0; led < 16; ++led) {
+        assert(pwm.GetChannelRaw(led,on_t,off_t) == Status::Ok && on_t == 0);
+        if (led < 3 || led == 6) {
+            assert(off_t == 4096);
+            continue;
+        }
+        const auto o = DD27::outputs[index];
+        assert(o.pin == pins[index] && o.led == led);
+        const unsigned mv = 500 + index * 100;
+        assert(off_t == (mv * 4096u + 1650u) / 3300u);
+        std::printf("pin %u LED%u %s %u mV %u ticks\n",unsigned(o.pin),led,o.net,mv,unsigned(off_t));
+        ++index;
+    }
+    assert(index == 12);
+    g_chip.regs[0x06 + 6*4 + 3] = 0;
+    assert(DD27::verify(pwm, channel) == Status::AccessError && channel == 6);
     // 5. NACK propagation
     g_chip.inject_nack = true;
+    assert(DD27::verify(pwm,channel) == Status::Nack);
+    assert(DD27::program(pwm,channel) == Status::Nack);
     assert(pwm.SetAllOff() == Status::Nack);
     g_chip.inject_nack = false;
 
-    std::printf("pca9685_test: ALL PASSED (IREF 500mA -> %u ticks @ %lu Hz)\n",
+    std::printf("pca9685_test: ALL PASSED (IREF 100mA -> %u ticks @ %lu Hz)\n",
                 static_cast<unsigned>(iref_x_ticks),
                 static_cast<unsigned long>(rep.actual_freq_hz));
     return 0;

@@ -160,7 +160,7 @@ BoardInitStatus RepliClayBoard::Init() noexcept {
     for (uint8_t ch = 0; ch < 16; ++ch) {
         if (CheckPwm(HAL::I2C::Status::Ok, ch, 0) != HAL::I2C::Status::Ok) return init_status_;
     }
-    if (SetAllAxesCurrentMa(RC::Pwm::kTmcSafeBenchCurrentMa) != HAL::I2C::Status::Ok ||
+    if (SetAxisCurrentMa(Axis::X, RC::Pwm::kTmcSafeBenchCurrentMa) != HAL::I2C::Status::Ok ||
         SetFanPercent(0, 100) != HAL::I2C::Status::Ok) return init_status_;
     SetPwmOutputsEnabled(true);
     last_change_ms_ = BoardNowMs();
