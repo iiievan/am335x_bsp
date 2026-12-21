@@ -153,8 +153,10 @@ Status Master::start(uint8_t address,
                      uint8_t* rx,
                      size_t rx_len,
                      uint32_t now_ms,
-                     uint32_t timeout_ms) noexcept {
-    if (address < 0x08 || address > 0x77 || (tx_len == 0 && rx_len == 0) ||
+                     uint32_t timeout_ms, AddressPolicy policy) noexcept {
+    if (!AllowsAddress(address, policy) ||
+        (policy == AddressPolicy::GeneralCallReset &&
+         (tx == nullptr || tx_len != 1u || tx[0] != 0x06u || rx_len != 0u)) || (tx_len == 0 && rx_len == 0) ||
         (tx_len != 0 && tx == nullptr) || (rx_len != 0 && rx == nullptr) || tx_len > 0xFFFFu ||
         rx_len > 0xFFFFu || timeout_ms == 0)
         return Status::InvalidArgument;
@@ -335,10 +337,10 @@ Result Master::transfer(uint8_t address,
                         uint8_t* rx,
                         size_t rx_len,
                         Clock now_ms,
-                        uint32_t timeout_ms) noexcept {
+                        uint32_t timeout_ms, AddressPolicy policy) noexcept {
     if (now_ms == nullptr) return {Status::InvalidArgument};
     if (INTC::master_status_get() & irq_mask) return {Status::InterruptsDisabled};
-    const Status status = start(address, tx, tx_len, rx, rx_len, now_ms(), timeout_ms);
+    const Status status = start(address, tx, tx_len, rx, rx_len, now_ms(), timeout_ms, policy);
     if (status != Status::Pending) return {status};
 
     Result result{Status::Pending};

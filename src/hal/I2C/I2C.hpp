@@ -52,13 +52,22 @@ class Master final {
     // Buffers remain owned by the caller until poll returns a terminal status.
     // A TX+RX request sends a repeated START with no STOP between phases.
     // start and poll are called from the same foreground owner. now_ms wraps naturally.
+    // Explicit opt-in for devices wired to reserved addresses. Never used by bus scans.
+    enum class AddressPolicy : uint8_t { Standard, Device7F, GeneralCallReset };
+    static constexpr bool AllowsAddress(uint8_t addr, AddressPolicy policy) noexcept {
+        if (policy == AddressPolicy::Device7F) return addr == 0x7Fu;
+        if (policy == AddressPolicy::GeneralCallReset) return addr == 0u;
+        return addr >= 0x08u && addr <= 0x77u;
+    }
+
     [[nodiscard]] Status start(uint8_t address,
                                const uint8_t* tx,
                                size_t tx_len,
                                uint8_t* rx,
                                size_t rx_len,
                                uint32_t now_ms,
-                               uint32_t timeout_ms = 50) noexcept;
+                               uint32_t timeout_ms = 50,
+                               AddressPolicy policy = AddressPolicy::Standard) noexcept;
     [[nodiscard]] Result poll(uint32_t now_ms) noexcept;
 
     // Blocking convenience wrapper. The monotonic clock and CPU IRQs must be running.
@@ -68,7 +77,8 @@ class Master final {
                                   uint8_t* rx,
                                   size_t rx_len,
                                   Clock now_ms,
-                                  uint32_t timeout_ms = 50) noexcept;
+                                  uint32_t timeout_ms = 50,
+                               AddressPolicy policy = AddressPolicy::Standard) noexcept;
 
     // Called by the three AINTC handlers.
     static void dispatch(unsigned instance) noexcept;

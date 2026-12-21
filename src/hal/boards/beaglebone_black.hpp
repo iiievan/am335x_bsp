@@ -68,10 +68,10 @@ extern HAL::PINS::SPI0_CS0& SPI0_CS0;     // GPIO0_5, P9.17
 // ========================================================================
 // SPI1 (Available on P9.28, P9.29, P9.30, P9.31)
 // ========================================================================
-extern HAL::PINS::MCASP0_AHCLKR& SPI1_SCLK;  // GPIO3_17, P9.31 (Mode 3)
-extern HAL::PINS::MCASP0_ACLKR& SPI1_D0;     // GPIO3_18, P9.29 (Mode 3)
-extern HAL::PINS::MCASP0_FSR& SPI1_D1;       // GPIO3_19, P9.28 (Mode 3)
-extern HAL::PINS::MCASP0_AHCLKX& SPI1_CS0;   // GPIO3_21, P9.25 (Mode 3)
+extern HAL::PINS::MCASP0_ACLKX& SPI1_SCLK;  // GPIO3_14, P9.31 (Mode 3)
+extern HAL::PINS::MCASP0_FSX& SPI1_D0;  // GPIO3_15, P9.29 (Mode 3)
+extern HAL::PINS::MCASP0_AXR0& SPI1_D1;  // GPIO3_16, P9.30 (Mode 3)
+extern HAL::PINS::MCASP0_AHCLKR& SPI1_CS0;  // GPIO3_17, P9.28 (Mode 3)
 
 // ========================================================================
 // PWM / EHRPWM

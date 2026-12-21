@@ -48,14 +48,16 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/hal/UART.cpp
                  src/hal/I2C/I2C.cpp
                  src/hal/I2C/i2c_interrupt_handlers.cpp
+                 src/hal/SPI/SPI.cpp
                  src/hal/video/Edid.cpp
                  src/hal/video/EdidReport.cpp
                  src/hal/video/Lcdc.cpp
                  src/hal/video/Tda19988.cpp
                  src/drivers/hid/HidMouse.cpp
-            src/drivers/pmic/Tps65217.cpp
-                 src/drivers/touch_sensors/Mpi7002.cpp
                  src/drivers/pmic/Tps65217.cpp
+                 src/drivers/pwm/Pca9685.cpp
+                 src/drivers/io/ShiftReg595.cpp
+                 src/drivers/touch_sensors/Mpi7002.cpp
                  src/hal/USB/UsbSubsystem.cpp
                  src/hal/USB/FifoAllocator.cpp
                  src/hal/USB/Endpoint.cpp

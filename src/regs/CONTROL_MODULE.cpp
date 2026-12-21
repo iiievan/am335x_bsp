@@ -34,6 +34,29 @@ namespace REGS
             configure_i2c_pad(conf_uart1_rtsn, PINMODE_3); // SCL, P9.19
         }
 
+
+        void AM335x_CTRL_MODULE_Type::SPI1_repliclay_pin_mux_setup()
+        {
+            // RepliClay v1.0 SPI1 routing (leaves P9.25 END_STOP_X_1 and P9.28 END_STOP_Y_2 untouched):
+            //   P9.31 (mcasp0_aclkx)         -> Mode 3: spi1_sclk (RXACTIVE=1 required by AM335x McSPI)
+            //   P9.30 (mcasp0_axr0)          -> Mode 3: spi1_d1   (MOSI -> DD12 SER)
+            //   P9.42 (ecap0_in_pwm0_out)    -> Mode 2: spi1_cs1  (LATCH/RCLK -> all 5x 595 pin 12)
+            conf_mcasp0_aclkx.b.puden = PULL_DISABLED;
+            conf_mcasp0_aclkx.b.rxactive = INPUT_ENABLE;
+            conf_mcasp0_aclkx.b.slewctrl = FAST;
+            conf_mcasp0_aclkx.b.mode = PINMODE_3;
+
+            conf_mcasp0_axr0.b.puden = PULL_DISABLED;
+            conf_mcasp0_axr0.b.rxactive = INPUT_DISABLE;
+            conf_mcasp0_axr0.b.slewctrl = FAST;
+            conf_mcasp0_axr0.b.mode = PINMODE_3;
+
+            conf_ecap0_in_pwm0_out.b.puden = PULL_DISABLED;
+            conf_ecap0_in_pwm0_out.b.rxactive = INPUT_DISABLE;
+            conf_ecap0_in_pwm0_out.b.slewctrl = FAST;
+            conf_ecap0_in_pwm0_out.b.mode = PINMODE_2;
+        }
+
         void  AM335x_CTRL_MODULE_Type::UART0_pin_mux_setup()
         {
            /** RXD **/

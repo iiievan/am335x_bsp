@@ -217,6 +217,16 @@ int main() {
         read_eeprom(master, regs, irq::XUDF | irq::XRDY, irq::XUDF | irq::ARDY);
 
         const uint8_t byte = 0x44;
+        using Policy = Master::AddressPolicy;
+        assert(master.start(0x7F, &byte, 1, nullptr, 0, 0) == Status::InvalidArgument);
+        assert(master.start(0, &byte, 1, nullptr, 0, 0, 50, Policy::GeneralCallReset) == Status::InvalidArgument);
+        assert(master.start(0x7F, &byte, 1, nullptr, 0, 0, 50, Policy::Device7F) == Status::Pending);
+        assert(regs.I2C_SA.reg == 0x7F);
+        interrupt(regs, irq::XRDY);
+        interrupt(regs, irq::XUDF | irq::ARDY);
+        complete_stop(regs);
+        assert(master.poll(1).status == Status::Ok);
+
         assert(master.start(0x50, &byte, 1, nullptr, 0, 0) == Status::Pending);
         interrupt(regs, irq::XRDY);
         interrupt(regs, irq::XUDF | irq::ARDY);

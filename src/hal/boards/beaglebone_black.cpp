@@ -66,10 +66,10 @@ HAL::PINS::SPI0_CS0& SPI0_CS0 = HAL::PINS::spi0_cs0;
 // ========================================================================
 // SPI1
 // ========================================================================
-HAL::PINS::MCASP0_AHCLKR& SPI1_SCLK = HAL::PINS::mcasp0_ahclkr;
-HAL::PINS::MCASP0_ACLKR& SPI1_D0 = HAL::PINS::mcasp0_aclkr;
-HAL::PINS::MCASP0_FSR& SPI1_D1 = HAL::PINS::mcasp0_fsr;
-HAL::PINS::MCASP0_AHCLKX& SPI1_CS0 = HAL::PINS::mcasp0_ahclkx;
+HAL::PINS::MCASP0_ACLKX& SPI1_SCLK = HAL::PINS::mcasp0_aclkx;
+HAL::PINS::MCASP0_FSX& SPI1_D0 = HAL::PINS::mcasp0_fsx;
+HAL::PINS::MCASP0_AXR0& SPI1_D1 = HAL::PINS::mcasp0_axr0;
+HAL::PINS::MCASP0_AHCLKR& SPI1_CS0 = HAL::PINS::mcasp0_ahclkr;
 
 // ========================================================================
 // PWM

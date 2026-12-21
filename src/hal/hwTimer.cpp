@@ -816,7 +816,7 @@ hwTimer<REGS::DMTIMER1MS::AM335x_DMTIMER1MS_Type> dm_timer_1ms(
     REGS::DMTIMER1MS::AM335X_DMTIMER_1MS);
 hwTimer<> dm_timer_2(AM335X_DMTIMER_2);
 //      hwTimer<> dm_timer_3(AM335X_DMTIMER_3);
-//      hwTimer<> dm_timer_4(AM335X_DMTIMER_4);
+hwTimer<> dm_timer_4(AM335X_DMTIMER_4);
 //      hwTimer<> dm_timer_5(AM335X_DMTIMER_5);
 //      hwTimer<> dm_timer_6(AM335X_DMTIMER_6);
 //      hwTimer<> dm_timer_7(AM335X_DMTIMER_7);
