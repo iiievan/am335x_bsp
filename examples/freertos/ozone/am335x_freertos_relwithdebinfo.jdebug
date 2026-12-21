@@ -16,7 +16,7 @@ void SetRtt(int enabled)
 {
   if (OZONE_RTT_ENABLED != 0)
   {
-    Project.SetRTT(enabled);
+  Project.SetRTT(enabled);
   }
 }
 

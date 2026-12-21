@@ -51,6 +51,9 @@ both boot channels OFF produces no physical log output but
 does not compile away formatting call sites; BSP_LOG_COMPILED_LEVEL controls
 that separately for the shared BSP build. No UART ISR logging is added.
 
+For SD boot, the two LOG_TEST records and first four sector read logs require
+`-DAM335X_SD_BOOT_TRACE=ON`. Non-SD builds keep the sink test.
+
 Host validation: `bash tests/log/check_boot_layout.sh` and
 `bash tests/log/run_host_tests.sh`. ARM compilation, real ELF size and board
 execution still require the target toolchain/hardware.

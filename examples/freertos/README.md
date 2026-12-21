@@ -206,3 +206,53 @@ UART0 initialized...
 [    3.011]: [I][EDMA_EXEC]: Prof: 44 cycles | 0 us | 0 ms | Evt0: 0 | Evt1: 0
 [    3.014]: [I][LED1]: USR1.LED toggle!
 ```
+
+## 16.12.2026 — независимый эксперимент с контекстом Cortex-A8
+
+Основа: am335x_bsp_current.zip. Этот overlay не меняет USB DCD, MSC, MMCSD,
+eMMC или PLL. Может быть установлен поверх USB overlay независимо.
+Сначала проверить его без USB в примере am335x_freertos, затем повторить
+идентичный тест usb0_cdc_msc в режиме read-only.
+
+Правки пользователя между before и current правильны по направлению:
+не делать CPSIE i, если ISR уже вошёл с IRQ masked; восстановить порог
+INTC и удалить дублирующий NEWIRQAGR из C++ (он выполняется в assembler
+после обработки источника). Эти принципы сохранены.
+
+Обнаруженные старые дефекты:
+
+1. Сборка -mfloat-abi=hard -mfpu=neon, но по умолчанию
+   configUSE_TASK_FPU_SUPPORT=1, ни одна задача явно не регистрировала FPU;
+   сохранялись только D0-D7 и FPSCR. Даже memcpy/код без float может
+   использовать NEON. Включён режим 2 для всех задач. Начальный контекст
+   и save/restore теперь симметричны: 65 слов (D0-D31 + FPSCR) и флаг.
+2. Сильный vApplicationIRQHandler обходил weak FPU wrapper. Сохранение
+   D0-D31 и FPSCR перенесено в сам IRQ assembler до вызова C/C++;
+   восстанавливается до возможного переключения задачи. Дополнительный
+   размер кадра IRQ 264 B (256 B VFP + 8 B для FPSCR/выравнивания).
+   Существующие стеки SVC/задач достаточно велики по размеру, но их
+   запас следует проверить на аппаратуре.
+3. Перед BLX vTaskSwitchContext в SWI/IRQ SP выровнен до 8 B; точный
+   SP сохранён в TCB и восстанавливается из TCB. Перед RFE — DSB/ISB.
+4. ulPortSetInterruptMask возвращает действительный старый THRESHOLD
+   вместо boolean. Clear восстанавливает его и сохраняет текущий CPSR.I,
+   а не безусловно включает IRQ. portENABLE_INTERRUPTS передаёт 0xFF.
+   StartScheduler оставляет CPSR.I=1 до RFE первого таска. Добавлены
+   compiler memory clobber для IRQ/барьеров.
+5. C++ IRQ dispatcher игнорирует spurious SIR_IRQ; NEWIRQAGR по-прежнему
+   в assembler один раз после возврата. Исправлены комментарии
+   AINTC: 64 аппаратных уровней, 0 — наивысший, threshold 0 маскирует все.
+
+Эталон: FreeRTOS-Kernel portable/GCC/ARM_CA9/port.c и portASM.S (полный
+VFP task context), с поправкой на AINTC вместо GIC и ARM Cortex-A8.
+https://github.com/FreeRTOS/FreeRTOS-Kernel/tree/main/portable/GCC/ARM_CA9
+
+Проверено: синтаксис port.c и FreeRtosInit.cpp (native GCC, ожидаемые
+предупреждения при приведении 64-битных host pointers к 32-битным
+адресам ARM; для C++ -fpermissive только в native syntax check).
+ARM assembler и прошивка на BBB не проверены: нужного toolchain в
+окружении нет. Не применять оба overlay одновременно в первом
+эксперименте. При непредвиденной регрессии откатить этот overlay,
+сохранить USB fix. Причинная связь старых проблем FPU с MSC/Windows
+не доказана. Необходим тест переключения задач с VFP/NEON и
+длительной IRQ-нагрузкой перед объявлением порта стабильным.

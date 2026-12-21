@@ -1,5 +1,7 @@
+option(AM335X_SD_BOOT_TRACE "Log SD loader sink test and first sector reads" OFF)
 option(AM335X_BOOT_LOG_UART "Mirror bootloader logs to polling UART0" ON)
 option(AM335X_BOOT_LOG_RTT "Include RTT in bootloader" OFF)
+set(AM335X_BOOT_UART_BREAK_MS 350 CACHE STRING "UART0 break window in ms for entering MLO JTAG debug mode (0 disables)")
 
 function(add_am335x_bootloader target from_sd ddr_lab log_uart log_rtt)
     set(boot_log_libraries)
@@ -45,7 +47,10 @@ function(add_am335x_bootloader target from_sd ddr_lab log_uart log_rtt)
                 AM335X_BOOT_DDR_LAB=$<BOOL:${ddr_lab}>
                 AM335X_BOOT_FROM_SD=$<BOOL:${from_sd}>
                 AM335X_BOOT_LOG_RTT=$<BOOL:${log_rtt}>
-                AM335X_BOOT_LOG_UART=$<BOOL:${log_uart}>)
+                AM335X_BOOT_LOG_UART=$<BOOL:${log_uart}>
+                AM335X_BOOT_UART_BREAK_MS=${AM335X_BOOT_UART_BREAK_MS})
+
+    am335x_use_board_init(${target} BootInit)
 
     if(ddr_lab)
         target_sources(${target} PRIVATE src/ddr_calibration.cpp)
@@ -58,10 +63,11 @@ function(add_am335x_bootloader target from_sd ddr_lab log_uart log_rtt)
         if(NOT EXISTS "${fatfs_dir}/ff.c")
             message(FATAL_ERROR "SD boot requires thirdparty/ff16/source/ff.c")
         endif()
-        target_compile_definitions(${target} PRIVATE AM335X_SD_BOOT_DISK_IO=1)
+        target_compile_definitions(${target} PRIVATE AM335X_SD_BOOT_DISK_IO=1
+            AM335X_SD_BOOT_TRACE=$<BOOL:${AM335X_SD_BOOT_TRACE}>)
         target_sources(${target} PRIVATE
                 src/boot_from_sd.cpp
-                "${CMAKE_CURRENT_SOURCE_DIR}/../sd_fatfs/src/diskio.cpp"
+                src/boot_diskio.cpp
                 "${fatfs_dir}/ff.c")
         target_include_directories(${target} PRIVATE "${fatfs_dir}")
         target_compile_options(${target} PRIVATE

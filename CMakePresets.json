@@ -14,7 +14,8 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "AM335X_BSP_BUILD_EXAMPLES": "ON"
+        "AM335X_BSP_BUILD_EXAMPLES": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
       }
     },
     {
@@ -25,7 +26,8 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "AM335X_BSP_BUILD_EXAMPLES": "ON"
+        "AM335X_BSP_BUILD_EXAMPLES": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
       }
     },
     {
@@ -36,8 +38,131 @@
       "toolchainFile": "${sourceDir}/cmake/toolchain.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "AM335X_BSP_BUILD_EXAMPLES": "ON"
+        "AM335X_BSP_BUILD_EXAMPLES": "ON",
+        "AM335X_BSP_ENABLE_RTT_BACKEND": "ON"
       }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "emmc-probe-debug",
+      "displayName": "eMMC Probe (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_emmc_probe"]
+    },
+    {
+      "name": "hdmi-mouse-debug",
+      "displayName": "HDMI Mouse (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_hdmi_mouse"]
+    },
+    {
+      "name": "hdmi-mouse-relwithdebinfo",
+      "displayName": "HDMI Mouse (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_hdmi_mouse"]
+    },
+    {
+      "name": "hdmi-mouse-release",
+      "displayName": "HDMI Mouse (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_hdmi_mouse"]
+    },
+    {
+      "name": "hdmi-touch-debug",
+      "displayName": "HDMI Touch (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_hdmi_touch"]
+    },
+    {
+      "name": "usb1-device-info-debug",
+      "displayName": "USB1 Device Info (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_usb1_device_info"]
+    },
+    {
+      "name": "usb1-device-info-release",
+      "displayName": "USB1 Device Info (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_usb1_device_info"]
+    },
+    {
+      "name": "usb1-device-info-relwithdebinfo",
+      "displayName": "USB1 Device Info (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_usb1_device_info"]
+    },
+    {
+      "name": "hdmi-mouse-tinyusb-debug",
+      "displayName": "HDMI Mouse TinyUSB (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_hdmi_mouse_tinyusb"]
+    },
+    {
+      "name": "hdmi-mouse-tinyusb-relwithdebinfo",
+      "displayName": "HDMI Mouse TinyUSB (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_hdmi_mouse_tinyusb"]
+    },
+    {
+      "name": "hdmi-mouse-tinyusb-release",
+      "displayName": "HDMI Mouse TinyUSB (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_hdmi_mouse_tinyusb"]
+    },
+    {
+      "name": "usb0-cdc-console-debug",
+      "displayName": "USB0 CDC Console (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_usb0_cdc_console"]
+    },
+    {
+      "name": "usb0-cdc-console-relwithdebinfo",
+      "displayName": "USB0 CDC Console (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_usb0_cdc_console"]
+    },
+    {
+      "name": "usb0-cdc-console-release",
+      "displayName": "USB0 CDC Console (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_usb0_cdc_console"]
+    },
+    {
+      "name": "usb0-msc-sd-debug",
+      "displayName": "USB0 MSC microSD (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_usb0_msc_sd"]
+    },
+    {
+      "name": "usb0-msc-sd-relwithdebinfo",
+      "displayName": "USB0 MSC microSD (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_usb0_msc_sd"]
+    },
+    {
+      "name": "usb0-msc-sd-release",
+      "displayName": "USB0 MSC microSD (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_usb0_msc_sd"]
+    },
+    {
+      "name": "usb0-cdc-msc-debug",
+      "displayName": "USB0 Composite CDC+MSC (Debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_usb0_cdc_msc"]
+    },
+    {
+      "name": "usb0-cdc-msc-relwithdebinfo",
+      "displayName": "USB0 Composite CDC+MSC (RelWithDebInfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_usb0_cdc_msc"]
+    },
+    {
+      "name": "usb0-cdc-msc-release",
+      "displayName": "USB0 Composite CDC+MSC (Release)",
+      "configurePreset": "release",
+      "targets": ["am335x_usb0_cdc_msc"]
     }
   ]
 }

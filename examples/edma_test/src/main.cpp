@@ -1,20 +1,18 @@
-#include <stdint.h>
 #include <stdbool.h>
-#include "init.h"
-#include "log/log.h"
+#include <stdint.h>
+
 #include "edma_test.h"
 #include "hal/PERF.hpp"
+#include "init.h"
+#include "log/log.h"
 
 #define TAG "main"
 
-int main ()
-{
-    if (!init_board())
-    {
+int main() {
+    if (!init_board()) {
         LOG_E(TAG, "Board initialization failed");
 
-        while (true)
-        {
+        while (true) {
             __asm volatile("wfi");
         }
     }
@@ -26,9 +24,7 @@ int main ()
 
     LOG_I(TAG, "EDMA test finished");
 
-    while (true)
-    {
+    while (true) {
         __asm volatile("wfi");
     }
 }
-

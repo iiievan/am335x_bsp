@@ -47,3 +47,5 @@ target_compile_options(${SD_FATFS_TARGET} PRIVATE
 set_source_files_properties("${FATFS_DIR}/ff.c" "${FATFS_DIR}/ffunicode.c"
         TARGET_DIRECTORY ${SD_FATFS_TARGET}
         PROPERTIES COMPILE_OPTIONS "-w")
+
+am335x_use_board_init(${SD_FATFS_TARGET} BaremetalInit)

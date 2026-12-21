@@ -26,3 +26,5 @@ add_am335x_firmware(${UART_CLI_TARGET}
         AM335X_BAREMETAL=1
         UART_CLI_EXAMPLE=1
 )
+
+am335x_use_board_init(${UART_CLI_TARGET} BaremetalInit)

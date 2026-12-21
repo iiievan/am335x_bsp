@@ -21,6 +21,8 @@
 #include "EDMA.hpp"
 #include "I2C.hpp"
 #include "LCDC.hpp"
+#include "USB.hpp"
+#include "USB_CPPI.hpp"
 
 #define AM335X_CACHELINE_SIZE_MAX  (64)
 

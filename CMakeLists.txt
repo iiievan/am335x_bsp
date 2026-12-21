@@ -52,6 +52,15 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/hal/video/EdidReport.cpp
                  src/hal/video/Lcdc.cpp
                  src/hal/video/Tda19988.cpp
+                 src/drivers/hid/HidMouse.cpp
+            src/drivers/pmic/Tps65217.cpp
+                 src/drivers/touch_sensors/Mpi7002.cpp
+                 src/drivers/pmic/Tps65217.cpp
+                 src/hal/USB/UsbSubsystem.cpp
+                 src/hal/USB/FifoAllocator.cpp
+                 src/hal/USB/Endpoint.cpp
+                 src/hal/USB/UsbIrq.cpp
+                 src/hal/USB/UsbHostPort.cpp
                  src/hal/EDMA/periph/UartBackend.hpp
                  src/hal/EDMA/EDMA.cpp
                  src/hal/MMCSD/MMCSD.hpp
@@ -80,6 +89,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm
             src/hal/video/Edid.cpp
             src/hal/video/Lcdc.cpp
             src/hal/video/Tda19988.cpp
+            src/drivers/touch_sensors/Mpi7002.cpp
+            src/drivers/hid/HidMouse.cpp
+            src/hal/USB/UsbSubsystem.cpp
+            src/hal/USB/FifoAllocator.cpp
+            src/hal/USB/Endpoint.cpp
+            src/hal/USB/UsbIrq.cpp
+            src/hal/USB/UsbHostPort.cpp
             APPEND PROPERTY COMPILE_OPTIONS -mno-unaligned-access)
 endif()
 
@@ -182,6 +198,8 @@ target_compile_definitions(am335x_bsp
         >
 )
 
+include(AddTinyUsb)
+
 if(AM335X_BSP_BUILD_EXAMPLES)
     include(AddAm335xFirmware)
     add_subdirectory(examples)
@@ -194,3 +212,55 @@ message(STATUS "  Include: ${CMAKE_CURRENT_SOURCE_DIR}/src")
 message(STATUS "  Build examples: ${AM335X_BSP_BUILD_EXAMPLES}")
 message(STATUS "  RTT log backend: ${AM335X_BSP_ENABLE_RTT_BACKEND}")
 message(STATUS "  Compiled log level: ${BSP_LOG_COMPILED_LEVEL}")
+
+
+file(GLOB VSCODE_LLVM_DIRS "$ENV{USERPROFILE}/.vscode/extensions/ms-vscode.cpptools-*/LLVM/bin")
+file(GLOB CLION_CLANG_DIRS
+    "C:/Program Files/JetBrains/CLion*/bin/clang/win/x64/bin"
+    "C:/Program Files/JetBrains/CLion*/bin/clang/win/bin"
+)
+file(GLOB VS_LLVM_DIRS
+    "C:/Program Files/Microsoft Visual Studio/*/*/VC/Tools/Llvm/x64/bin"
+    "C:/Program Files/Microsoft Visual Studio/*/*/VC/Tools/Llvm/bin"
+)
+
+find_program(CLANG_FORMAT_EXE
+    NAMES clang-format clang-format.exe
+    HINTS
+        ${VSCODE_LLVM_DIRS}
+        ${CLION_CLANG_DIRS}
+        ${VS_LLVM_DIRS}
+        "C:/Program Files/LLVM/bin"
+)
+
+file(GLOB_RECURSE PROJECT_FORMAT_FILES
+    CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/examples/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_mlo/*.c"
+)
+list(FILTER PROJECT_FORMAT_FILES EXCLUDE REGEX ".*/src/regs/.*|.*/am3359_pins\\.hpp$")
+
+if(CLANG_FORMAT_EXE)
+    message(STATUS "  clang-format: ${CLANG_FORMAT_EXE}")
+    add_custom_target(format
+        COMMAND ${CLANG_FORMAT_EXE} -i -style=file ${PROJECT_FORMAT_FILES}
+        COMMENT "Formatting project C/C++ sources with clang-format"
+        VERBATIM
+    )
+else()
+    add_custom_target(format
+        COMMAND ${CMAKE_COMMAND} -E echo "clang-format.exe not found; pass -DCLANG_FORMAT_EXE=C:/path/to/clang-format.exe"
+        VERBATIM
+    )
+endif()

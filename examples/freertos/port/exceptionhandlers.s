@@ -43,7 +43,7 @@
     .equ INTC_SIR_FIQ,      0x0044      @ Смещение регистра SIR_FIQ
     .equ INTC_CONTROL,      0x0048      @ Смещение регистра CONTROL
     .equ INTC_THRESHOLD,    0x0068      @ Смещение регистра THRESHOLD
-    .equ INTC_IRQ_PRIORITY, 0x0070      @ Смещение регистра IRQ_PRIORITY
+    .equ INTC_IRQ_PRIORITY, 0x0060      @ Смещение регистра IRQ_PRIORITY
 
     .equ ADDR_SIR_IRQ,      (SOC_AINTC_REGS + INTC_SIR_IRQ)
     .equ ADDR_SIR_FIQ,      (SOC_AINTC_REGS + INTC_SIR_FIQ)
@@ -76,8 +76,8 @@
 
 	@ Save the floating point context, if any. @
 	VMRSNE  R1,  FPSCR
-	VPUSHNE {D0-D7}
-	@ VPUSHNE	{D16-D31}
+	VPUSHNE {D0-D15}
+	VPUSHNE {D16-D31}
 	PUSHNE	{R1}
 
 	@ Save ulPortTaskHasFPUContext itself. @
@@ -108,8 +108,8 @@
 
 	@ Restore the floating point context, if any. @
 	POPNE 	{R0}
-	@ VPOPNE	{D16-D31}
-	VPOPNE	{D0-D7}
+	VPOPNE	{D16-D31}
+	VPOPNE	{D0-D15}
 	VMSRNE  FPSCR, R0
 
 	@ Restore the critical section nesting depth. @
@@ -125,6 +125,8 @@
 	LDRNE	R4, ulMaxAPIPriorityMaskConst
 	LDRNE	R4, [R4]
 	STR		R4, [R0]
+	DSB
+	ISB
 
 	@ Restore all system mode registers other than the SP (which is already
 	@ being used). @
@@ -141,8 +143,10 @@
 .align 4
 .type FreeRTOS_SWI_Handler, %function
 FreeRTOS_SWI_Handler:
+	CPSID	i
 	@ Save the context of the current task and select a new task to run. @
 	portSAVE_CONTEXT
+	BIC		SP, SP, #7
 	LDR R0, vTaskSwitchContextConst
 	BLX	R0
 	portRESTORE_CONTEXT
@@ -191,8 +195,18 @@ FreeRTOS_IRQ_Handler:
 
 	@ Call the interrupt handler.  r4 pushed to maintain alignment. @
 	PUSH	{r0-r8, lr}
+	@ C/C++ ISR may use NEON even without explicit float arithmetic.
+	@ Save full VFP/NEON state on the aligned SVC stack before the call.
+	VMRS	r1, FPSCR
+	PUSH	{r0, r1}
+	VPUSH	{D0-D15}
+	VPUSH	{D16-D31}
 	LDR		r1, vApplicationIRQHandlerConst
 	BLX		r1
+	VPOP	{D16-D31}
+	VPOP	{D0-D15}
+	POP		{r0, r1}
+	VMSR	FPSCR, r1
 	POP		{r0-r8, lr}
 	ADD		sp, sp, r2
 
@@ -250,6 +264,7 @@ switch_before_exit:
 	@ vTaskSwitchContext() if vTaskSwitchContext() uses LDRD or STRD
 	@ instructions, or 8 byte aligned stack allocated data.  LR does not need
 	@ saving as a new LR will be loaded by portRESTORE_CONTEXT anyway. @
+	BIC		SP, SP, #7
 	LDR		R0, vTaskSwitchContextConst
 	BLX		R0
 
@@ -258,42 +273,6 @@ switch_before_exit:
 	portRESTORE_CONTEXT
 
 
-
-@*****************************************************************************
-@ If the application provides an implementation of vApplicationIRQHandler(),
-@ then it will get called directly without saving the FPU registers on
-@ interrupt entry, and this weak implementation of
-@ vApplicationIRQHandler() will not get called.
-@
-@ If the application provides its own implementation of
-@ vApplicationFPUSafeIRQHandler() then this implementation of
-@ vApplicationIRQHandler() will be called, save the FPU registers, and then
-@ call vApplicationFPUSafeIRQHandler().
-@
-@ Therefore, if the application writer wants FPU registers to be saved on
-@ interrupt entry their IRQ handler must be called
-@ vApplicationFPUSafeIRQHandler(), and if the application writer does not want
-@ FPU registers to be saved on interrupt entry their IRQ handler must be
-@ called vApplicationIRQHandler().
-@****************************************************************************/
-
-.align 4
-.weak vApplicationIRQHandler
-.type vApplicationIRQHandler, %function
-vApplicationIRQHandler:
-	PUSH	{LR}
-	VMRS	R1,  FPSCR
-	VPUSH	{D0-D7}
-	PUSH	{R1}
-
-	LDR		r1, vApplicationFPUSafeIRQHandlerConst
-	BLX		r1
-
-	POP		{R0}
-	VPOP	{D0-D7}
-	VMSR	FPSCR, R0
-
-	POP {PC}
 
 @******************************************************************************
 @*                  Function Definition of FIQ Handler
@@ -386,8 +365,6 @@ ulMaxAPIPriorityMaskConst: 			.word ulMaxAPIPriorityMask
 vTaskSwitchContextConst: 			.word vTaskSwitchContext
 vApplicationIRQHandlerConst: 		.word vApplicationIRQHandler
 ulPortInterruptNestingConst: 		.word ulPortInterruptNesting
-.weak vApplicationFPUSafeIRQHandler
-vApplicationFPUSafeIRQHandlerConst: .word vApplicationFPUSafeIRQHandler
 
 @*****************************************************************************
 @

@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-static inline void rtt_time_init(void) { }
+static inline void rtt_time_init(void) {}
 
 #ifdef __cplusplus
 }

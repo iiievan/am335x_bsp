@@ -20,3 +20,5 @@ add_am335x_firmware(${UART_DMA_TARGET}
         AM335X_BAREMETAL=1
         UART_DMA_EXAMPLE=1
 )
+
+am335x_use_board_init(${UART_DMA_TARGET} BaremetalInit)

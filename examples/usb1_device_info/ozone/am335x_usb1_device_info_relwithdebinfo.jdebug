@@ -1,0 +1,44 @@
+void OnProjectLoad(void)
+{
+  Edit.SysVar (VAR_RTT_ENABLED, 1);
+  Project.SetDevice("AM3359");
+  Project.SetHostIF("USB", "0");
+  Project.SetTargetIF("JTAG");
+  Project.SetTIFSpeed("4 MHz");
+  Project.SetJLinkScript("../../../tools/AM335x_DDR_Init.jlinkscript");
+
+  Edit.SysVar("PERIPHERAL_UPDATE_INTERVAL", 0);
+  Edit.SysVar("PERIPHERAL_UPDATE_ON_HALT", 0);
+  Edit.SysVar("RESET_ON_CONNECT", 0);
+  Edit.SysVar("CPU_DISABLE_CACHES_MMU_ON_CONNECT", 0);
+  Edit.SysVar("CORESIGHT_CORE_RESET_ON_CONNECT", 0);
+  Edit.SysVar(VAR_ALLOW_BMA_EMULATION, 1);
+  Edit.SysVar(VAR_STARTUP_COMPLETION_POINT, "main");
+  Project.AddRTTSearchRange(0x40300000, 0x00010000);
+  Project.AddSvdFile("Cortex-A8.svd");
+  Project.AddSvdFile("../../../tools/AM335x.svd");
+  File.Open("../../../cmake_build_relwithdebinfo/usb1_device_info/am335x_usb1_device_info.elf");
+  Debug.SetConnectMode(CM_DOWNLOAD_RESET);
+  Debug.SetResetMode(RM_RESET_HALT);
+  Project.SetRTT(0);
+}
+
+void SetDdrEntry(void)
+{
+  Target.SetReg("CPSR", 0xD3);
+  Target.SetReg("PC", Elf.GetEntryPointPC());
+}
+
+// Ozone reset restarts the DDR ELF with memory still initialized.
+void TargetReset(void)
+{
+  Project.SetRTT(0);
+  Debug.Halt();
+  SetDdrEntry();
+}
+
+void BeforeTargetConnect(void) { Project.SetRTT(0); }
+void BeforeTargetDownload(void) { Project.SetRTT(0); }
+void AfterTargetDownload(void) { SetDdrEntry(); }
+void OnStartupComplete(void) { Project.SetRTT(1); }
+void BeforeTargetDisconnect(void) { Project.SetRTT(0); }

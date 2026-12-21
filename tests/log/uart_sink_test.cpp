@@ -1,27 +1,25 @@
-#include "log/sinks/UartSink.hpp"
-#include "log/sinks/RttSink.hpp"
-#include "SEGGER_RTT.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
 #include <type_traits>
 
+#include "SEGGER_RTT.h"
+#include "log/sinks/RttSink.hpp"
+#include "log/sinks/UartSink.hpp"
+
 static std::string rtt_output;
 static unsigned time_reads;
-extern "C" uint64_t log_get_system_time_ms(void)
-{
+extern "C" uint64_t log_get_system_time_ms(void) {
     ++time_reads;
     return 12345u;
 }
-extern "C" void SEGGER_RTT_Init(void) { }
-extern "C" unsigned SEGGER_RTT_Write(unsigned, const void* data, unsigned size)
-{
+extern "C" void SEGGER_RTT_Init(void) {}
+extern "C" unsigned SEGGER_RTT_Write(unsigned, const void* data, unsigned size) {
     rtt_output.append(static_cast<const char*>(data), size);
     return size;
 }
 
-struct FakeUart
-{
+struct FakeUart {
     enum class Mode { UNINITIALIZED, POLLING, INTERRUPT, DMA };
     Mode mode{Mode::UNINITIALIZED};
     std::string output;
@@ -29,21 +27,18 @@ struct FakeUart
     unsigned writes{0u};
     uint32_t budget{0u};
     Mode io_mode() const { return mode; }
-    bool put_data_bounded(const void* data, std::size_t size, uint32_t loops)
-    {
+    bool put_data_bounded(const void* data, std::size_t size, uint32_t loops) {
         ++writes;
         budget = loops;
-        if (fail)
-            return false;
+        if (fail) return false;
         output.append(static_cast<const char*>(data), size);
         return true;
     }
 };
 
-static void discard(void*, log_level_t, const char*, std::size_t) { }
+static void discard(void*, log_level_t, const char*, std::size_t) {}
 
-int main()
-{
+int main() {
     using Sink = HAL::LOG::UartSink<FakeUart>;
     static_assert(!std::is_copy_constructible_v<Sink>);
     static_assert(!std::is_move_constructible_v<Sink>);
@@ -71,9 +66,8 @@ int main()
         LOG_I("TEST", "disabled");
         assert(uart.writes == writes);
         sink.enable();
-        for (auto mode : {FakeUart::Mode::DMA, FakeUart::Mode::INTERRUPT,
-                          FakeUart::Mode::UNINITIALIZED})
-        {
+        for (auto mode :
+             {FakeUart::Mode::DMA, FakeUart::Mode::INTERRUPT, FakeUart::Mode::UNINITIALIZED}) {
             uart.mode = mode;
             LOG_I("TEST", "busy or not initialized");
             assert(uart.writes == writes);
@@ -106,7 +100,10 @@ int main()
     }
     for (auto& slot : slots)
         log_unregister_sink(&slot);
-    { Sink again{uart}; assert(again.registered()); }
+    {
+        Sink again{uart};
+        assert(again.registered());
+    }
     std::puts("PASS: fan-out, timestamp once, CRLF, inactive modes, enable/disable,");
     std::puts("      timeout/recovery, TAG filter, RAII lifetime, registry capacity");
 }

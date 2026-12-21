@@ -20,3 +20,5 @@ add_am335x_firmware(${SD_BLOCKS_TARGET}
         COMPILE_DEFINITIONS
         AM335X_BAREMETAL=1
 )
+
+am335x_use_board_init(${SD_BLOCKS_TARGET} BaremetalInit)
