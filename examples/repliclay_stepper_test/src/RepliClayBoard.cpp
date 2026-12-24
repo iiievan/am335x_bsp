@@ -1,4 +1,7 @@
 #include "RepliClayBoard.hpp"
+#ifdef REPLICLAY_IREF_CAL
+#include "../iref_cal/CalPoints.hpp"
+#endif
 
 #include "hal/USB/UsbTypes.hpp"
 #include "hal/boards/beaglebone_black.hpp"
@@ -122,6 +125,9 @@ RC::Pwm::Channel RepliClayBoard::IrefChannelForAxis(Axis axis) noexcept {
 
 BoardInitStatus RepliClayBoard::Init() noexcept {
     init_status_ = {};
+#ifdef REPLICLAY_IREF_CAL
+    cal_ticks_ = 0;
+#endif
 
     // 1. Configure all RepliClay GPIOs (PCA9685 ~OE stays HIGH / disabled).
     ConfigureAllGpios();
@@ -272,6 +278,20 @@ HAL::SPI::Status RepliClayBoard::SetAllAxesMode(StepperMode mode) noexcept {
     sr_.SetAxisMode(Axis::H, mode);
     return Commit();
 }
+
+#ifdef REPLICLAY_IREF_CAL
+HAL::I2C::Status RepliClayBoard::SetCalTicks(uint16_t ticks) noexcept {
+    using S = HAL::I2C::Status;
+    if (!IrefCal::Allowed(ticks)) return S::InvalidArgument;
+    if (!init_status_.ready || (ticks && (!Settled() || FaultActive() ||
+        sr_.IsXyzEnabled() || sr_.IsEhEnabled()))) return S::AccessError;
+    const auto ch = RC::Pwm::Ch(IrefChannelForAxis(cal_axis_));
+    const auto result = CheckPwm(pca_.SetChannelDutyTicks(ch, ticks), ch, ticks);
+    last_change_ms_ = BoardNowMs();
+    if (result == S::Ok) cal_ticks_ = ticks;
+    return result;
+}
+#endif
 
 HAL::I2C::Status RepliClayBoard::SetAxisCurrentMa(Axis axis, uint16_t current_ma) noexcept {
     if (current_ma > RC::Pwm::kTmcMaxContinuousMa) {

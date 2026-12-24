@@ -74,6 +74,18 @@ class RepliClayBoard final {
         return axis_current_ma_[static_cast<size_t>(axis)];
     }
 
+#ifdef REPLICLAY_IREF_CAL
+    // Bench only. Raw LED11..15 counts are independent of the motor-current model.
+    [[nodiscard]] HAL::I2C::Status SetCalTicks(uint16_t ticks) noexcept;
+    Axis CalAxis() const noexcept { return cal_axis_; }
+    bool SelectCalAxis(Axis a) noexcept {
+        if (cal_ticks_ || !init_status_.ready || a > Axis::H) return false;
+        cal_axis_ = a;
+        return true;
+    }
+    [[nodiscard]] uint16_t CalTicks() const noexcept { return cal_ticks_; }
+#endif
+
     // Fan outputs FAN0..FAN3 (0..100%).
     [[nodiscard]] HAL::I2C::Status SetFanPercent(uint8_t fan_index, uint8_t percent) noexcept;
 
@@ -92,6 +104,10 @@ class RepliClayBoard final {
     }
     bool Settled() const noexcept;
    private:
+#ifdef REPLICLAY_IREF_CAL
+    Axis cal_axis_ = Axis::X;
+    uint16_t cal_ticks_ = 0;
+#endif
     uint32_t last_change_ms_ = 0;
     HAL::SPI::Status Commit() noexcept;
     HAL::I2C::Status CheckPwm(HAL::I2C::Status st, uint8_t ch, uint16_t ticks) noexcept;
