@@ -136,7 +136,7 @@ void UsbDeviceTask(void* param) {
 
     const tusb_rhport_init_t dev_init = {
         TUSB_ROLE_DEVICE,
-        (AM335X_USB0_HS_NEGOTIATION != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
+        (AM335X_USB0_HIGH_SPEED != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
     };
     if (!tusb_rhport_init(kUsb0Rhport, &dev_init)) {
         LOG_E(kTag, "TinyUSB tusb_rhport_init(USB0, DEVICE) failed");
@@ -428,7 +428,7 @@ int main() {
     }
 
     LOG_I(kTag, "USB0 MSC microSD: HS allowed=%u buf=%u trace=%u",
-          unsigned(AM335X_USB0_HS_NEGOTIATION), unsigned(CFG_TUD_MSC_EP_BUFSIZE),
+          unsigned(AM335X_USB0_HIGH_SPEED), unsigned(CFG_TUD_MSC_EP_BUFSIZE),
           unsigned(AM335X_MSC_TRACE));
 
     if (!App::Logging::prepare_scheduler()) {

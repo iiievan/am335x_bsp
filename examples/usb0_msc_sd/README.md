@@ -34,7 +34,7 @@
 
 | Опция | Где объявлена | По умолчанию | Назначение |
 |---|---|---:|---|
-| `AM335X_USB0_HS_NEGOTIATION` | `examples/CMakeLists.txt` | `ON` | Единая опция для всех примеров `usb0_*`: `ON` — разрешает High-Speed `480 Мбит/с`, `OFF` — принудительный Full-Speed `12 Мбит/с` |
+| `AM335X_USB0_HIGH_SPEED` | `examples/CMakeLists.txt` | `OFF` | Единая опция для всех примеров `usb0_*`: `ON` — разрешает High-Speed `480 Мбит/с`, `OFF` — принудительный Full-Speed `12 Мбит/с` |
 | `AM335X_USB0_MSC_READ_ONLY` | `examples/usb0_msc_sd/CMakeLists.txt` | `OFF` | `ON` переводит том в режим только для чтения |
 | `AM335X_USB0_MSC_TRACE` | `examples/usb0_msc_sd/CMakeLists.txt` | `ON` / `OFF`* | Включает расширенный старт DCD, периодическую статистику и чёрный ящик `msc_trace` (48 событий MSC + 16 PIO; конечная точка задаётся `AM335X_MSC_TRACE_EP`, по умолчанию `1`) |
 | `AM335X_USB0_MSC_BUFFER_SIZE` | `examples/usb0_msc_sd/CMakeLists.txt` | `4096` | Размер SCSI-чанка (`512`, `1024`, `2048`, `4096`, `8192` или `16384`) |
@@ -42,7 +42,7 @@
 
 *\*Для чистой боевой сборки `Release` передавайте `-DAM335X_USB0_MSC_TRACE=OFF -DAM335X_SD_BOOT_TRACE=OFF`.*
 
-В VS Code (CMake Tools) переключение `AM335X_USB0_HS_NEGOTIATION` для активного пресета выполняется через `Ctrl+Shift+P` → **`CMake: Edit CMake Cache (UI)`** → **Save**.
+В VS Code (CMake Tools) переключение `AM335X_USB0_HIGH_SPEED` для активного пресета выполняется через `Ctrl+Shift+P` → **`CMake: Edit CMake Cache (UI)`** → **Save**.
 
 ---
 
@@ -58,7 +58,7 @@ cmake --preset relwithdebinfo
 cmake --build --preset usb0-msc-sd-relwithdebinfo
 
 # Release (-Os -g0, только UART0 без SEGGER_RTT, MLO + APP.BIN для microSD)
-cmake --preset release -DAM335X_USB0_HS_NEGOTIATION=ON -DAM335X_USB0_MSC_TRACE=OFF -DAM335X_SD_BOOT_TRACE=OFF
+cmake --preset release -DAM335X_USB0_HIGH_SPEED=ON -DAM335X_USB0_MSC_TRACE=OFF -DAM335X_SD_BOOT_TRACE=OFF
 cmake --build --preset usb0-msc-sd-release
 ```
 

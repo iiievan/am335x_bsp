@@ -881,7 +881,20 @@ bool dcd_init(uint8_t rhport, const tusb_rhport_init_t* rh_init) {
     UsbIrq::RegisterPort(port, &OnDevUsbIrq, &st);
     st.initialized = true;
 
-    dcd_connect(rhport);
+#if defined(AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER) && AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER
+    // Leave SOFTCONN low until the composite task has qualified external power.
+    // Set HSENABLE now so the startup diagnostics still describe this build.
+    if (rhport == 0u) {
+        MUSB_POWER_reg_t power{};
+        power.reg = core.POWER.reg;
+        power.b.SOFTCONN = 0u;
+        power.b.HSENABLE = st.allow_high_speed ? 1u : 0u;
+        core.POWER.reg = power.reg;
+    } else
+#endif
+    {
+        dcd_connect(rhport);
+    }
     DataSyncBarrier();
 
 #if defined(AM335X_MSC_TRACE) && !AM335X_MSC_TRACE

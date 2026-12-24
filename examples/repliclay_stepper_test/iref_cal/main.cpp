@@ -1,0 +1,251 @@
+
+#include <cctype>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+
+#include <cstring>
+
+#include "BoardInit.hpp"
+#include "FreeRTOS.h"
+#include "RepliClayBoard.hpp"
+
+#include "hal/USB/UsbTypes.hpp"
+#include "hal/USB/tusb_dcd_am335x.hpp"
+#include "hal/boards/beaglebone_black.hpp"
+#include "log/log.h"
+#include "logging.hpp"
+#include "task.h"
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#include "tusb.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+extern "C" volatile uint32_t ulPortInterruptNesting;
+
+namespace {
+
+using HAL::USB::PortId;
+using HAL::USB::SpeedName;
+using HAL::USB::TinyUsbDevice;
+using REPLICLAY_BENCH::RepliClayBoard;
+
+using Axis = RepliClayBoard::Axis;
+using StepperMode = RepliClayBoard::StepperMode;
+
+constexpr char kTag[] = "repliclay";
+constexpr uint8_t kUsb0Rhport = static_cast<uint8_t>(PortId::kUsb0);
+
+RepliClayBoard g_board{};
+
+
+void CdcWriteStr(const char* text) noexcept {
+    if (!tud_cdc_connected() || text == nullptr) {
+        return;
+    }
+    const size_t len = std::strlen(text);
+    size_t sent = 0;
+    const auto start = HAL::USB::NowMs();
+    while (sent < len && tud_cdc_connected() && HAL::USB::NowMs() - start < 15u) {
+        const uint32_t chunk = tud_cdc_write(text + sent, static_cast<uint32_t>(len - sent));
+        sent += chunk;
+        if (sent < len) {
+            tud_cdc_write_flush();
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
+    }
+    tud_cdc_write_flush();
+}
+
+void CdcPrintf(const char* fmt, ...) noexcept {
+    char buf[512]{};
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    CdcWriteStr(buf);
+}
+
+// Only two reference states. No STEP generator, motor enable or fan commands.
+static_assert(HAL::BOARD::REPLICLAY::Pwm::kPcaVddMv == 3300);
+static_assert(DRIVERS::PWM::Pca9685::Tmc2100DutyTicksForCurrentMa(100,100,3300) == 165);
+void PrintStatus() noexcept {
+    if (!g_board.InitStatus().ready) {
+        CdcWriteStr("\r\nBLOCKED, check UART0 and restart.\r\n> ");
+        return;
+    }
+    CdcPrintf("\r\nIREF CAL | XYZ=OFF EH=OFF (commanded) | X=%u/4096 | Settled=%u | Fault=%u\r\n> ",
+              g_board.GetAxisCurrentMa(Axis::X) ? 165u : 0u,
+              unsigned(g_board.Settled()), unsigned(g_board.FaultActive()));
+}
+
+void HandleCommand(char* line) noexcept {
+    if (!std::strcmp(line, "status")) return PrintStatus();
+    if (!g_board.InitStatus().ready) return PrintStatus();
+    if (!std::strcmp(line, "spi")) {
+        auto result = g_board.SetAllSteppersEnabled(false);
+        CdcPrintf("\r\nSPI OFF frame 81 81 80 80 81: %s", HAL::SPI::status_name(result));
+    } else if (!std::strcmp(line, "cal 0") || !std::strcmp(line, "cal 165")) {
+        const bool high = !std::strcmp(line, "cal 165");
+        if (high && (g_board.FaultActive() || !g_board.Settled())) {
+            CdcWriteStr("\r\nCheck fault and wait for Settled=1.\r\n> ");
+            return;
+        }
+        const auto st = g_board.SetAxisCurrentMa(Axis::X, high ? 100u : 0u);
+        CdcPrintf("\r\nLED11 write/readback %s", HAL::I2C::status_name(st));
+    } else {
+        CdcWriteStr("\r\nCommands: status | cal 0 | cal 165 | spi (OFF only)");
+    }
+    PrintStatus();
+}
+
+void UsbDeviceTask(void* param) {
+    (void)param;
+
+    const tusb_rhport_init_t dev_init = {
+        TUSB_ROLE_DEVICE,
+        (AM335X_USB0_HIGH_SPEED != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
+    };
+    if (!tusb_rhport_init(kUsb0Rhport, &dev_init)) {
+        LOG_E(kTag, "TinyUSB tusb_rhport_init(USB0, DEVICE) failed");
+        vTaskDelete(nullptr);
+        return;
+    }
+    LOG_I(kTag, "TinyUSB Device task running on USB0 (CDC ACM VCP)");
+
+    for (;;) {
+        tud_task();
+    }
+}
+
+void CdcConsoleTask(void* param) {
+    (void)param;
+
+    // Initialize RepliClay hardware inside a FreeRTOS task so I2C/SPI timeouts & IRQs are live.
+    LOG_I(kTag, "IREF CAL | NO MOTORS | DD27 3300 mV");
+    const auto st = g_board.Init();
+    LOG_I(kTag,
+          "RepliClay init: I2C2=%u PCA9685=%u (%lu Hz) SPI1=%u (%lu Hz) 5x595=%u",
+          unsigned(st.i2c_ok),
+          unsigned(st.pca_ok),
+          static_cast<unsigned long>(st.pca_report.actual_freq_hz),
+          unsigned(st.spi_ok),
+          static_cast<unsigned long>(st.spi_actual_hz),
+          unsigned(st.sr_ok));
+
+    char line[128]{};
+    size_t line_len = 0;
+
+    bool was_connected = false;
+    bool overflow = false;
+
+    for (;;) {
+        const bool connected = tud_cdc_connected();
+        if (g_board.InitStatus().ready && g_board.GetAxisCurrentMa(Axis::X) &&
+            (!connected || g_board.FaultActive())) {
+            (void)g_board.SetAxisCurrentMa(Axis::X, 0u);
+        }
+        if (connected && !was_connected) {
+            overflow = false;
+            was_connected = true;
+            line_len = 0;
+            CdcWriteStr("\r\n=== IREF CAL - NO MOTORS ===\r\nType 'help' + Enter\r\n");
+            PrintStatus();
+        } else if (!connected && was_connected) {
+            was_connected = false;
+            tud_cdc_read_flush();
+        }
+
+        if (connected && tud_cdc_available() > 0u) {
+            uint8_t buf[64]{};
+            const uint32_t n = tud_cdc_read(buf, sizeof(buf));
+            for (uint32_t i = 0; i < n; ++i) {
+                const char c = static_cast<char>(buf[i]);
+                if (c == '\r' || c == '\n') {
+                    line[line_len] = '\0';
+                    if (overflow) CdcWriteStr("\r\nLine too long\r\n> ");
+                    else if (line_len && tud_cdc_connected()) HandleCommand(line);
+                    overflow = false;
+                    line_len = 0;
+                } else if ((c == '\b' || c == 0x7Fu) && line_len > 0u) {
+                    --line_len;
+                    CdcWriteStr("\b \b");
+                } else if (c >= 0x20 && c <= 0x7E && line_len + 1u < sizeof(line)) {
+                    line[line_len++] = c;
+                    tud_cdc_write_char(c);
+                    tud_cdc_write_flush();
+                } else if (c >= 0x20 && c <= 0x7E) {
+                    overflow = true;
+                }
+            }
+            Board::USR0.toggle();
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+void HeartbeatTask(void* param) {
+    (void)param;
+    for (;;) {
+        Board::USR1.toggle();
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+int am335x_tusb_printf(const char* format, ...) {
+    if (ulPortInterruptNesting != 0u) {
+        return 0;
+    }
+    char chunk[128]{};
+    va_list args;
+    va_start(args, format);
+    const int n = std::vsnprintf(chunk, sizeof(chunk), format, args);
+    va_end(args);
+    return n > 0 ? n : 0;
+}
+
+void tud_mount_cb(void) {
+    const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
+    LOG_I(kTag, "USB0 mounted (%s, addr=%u)", SpeedName(s.speed), unsigned(s.address));
+}
+
+void tud_umount_cb(void) { LOG_I(kTag, "USB0 unmounted"); }
+void tud_suspend_cb(bool remote_wakeup_en) { (void)remote_wakeup_en; }
+void tud_resume_cb(void) {}
+
+}  // extern "C"
+
+int main() {
+    if (!EXAMPLES::InitFreeRtosBoard()) {
+        for (;;) {}
+    }
+
+    LOG_I(kTag, "IREF CAL - NO MOTORS (FreeRTOS + TinyUSB CDC)");
+
+    if (!App::Logging::prepare_scheduler()) {
+        LOG_E(kTag, "Logging mutex allocation failed");
+        for (;;) {}
+    }
+
+    const BaseType_t ok_usb = xTaskCreate(UsbDeviceTask, "UsbDev", 4096, nullptr, 3, nullptr);
+    const BaseType_t ok_cdc = xTaskCreate(CdcConsoleTask, "CdcCli", 3072, nullptr, 2, nullptr);
+    const BaseType_t ok_hb = xTaskCreate(HeartbeatTask, "Heartbeat", 1024, nullptr, 1, nullptr);
+
+    if (ok_usb != pdPASS || ok_cdc != pdPASS || ok_hb != pdPASS) {
+        LOG_E(kTag, "FreeRTOS task creation failed");
+        for (;;) {}
+    }
+
+    vTaskStartScheduler();
+    for (;;) {}
+}

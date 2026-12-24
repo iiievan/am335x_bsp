@@ -1,5 +1,7 @@
 # USB0 Composite `CDC + Dual-LUN MSC` (`microSD` + защищённая `eMMC`, FreeRTOS + TinyUSB `0.21.0`) на BeagleBone Black Rev C
 
+> По умолчанию USB0 CDC+MSC подключается только при внешних 5 В на BBB. С USB-питанием без ACPWR интерфейс остаётся отключённым. [Проверка, готовые образы и отключение этой опции](../../USB0_POWER_RU.md).
+
 Композитное USB-устройство на порту **USB0** (`mini-B`, `AINTC IRQ 18`), объединяющее на одном кабеле:
 * **CDC ACM Virtual COM Port** — интерактивная консоль управления накопителями (`EP1 IN 0x81`, `EP2 OUT/IN 0x02/0x82`, кольцевые буферы `1024 B` = `2 × HS MPS`);
 * **Mass Storage Class (Bulk-Only Transport, `2 LUN`)** на паре `EP3 OUT/IN 0x03/0x83` (`CFG_TUD_MSC_EP_BUFSIZE = 4096`):
@@ -7,7 +9,7 @@
   * **`LUN 1` — встроенная eMMC (`MMC1`)**: управляется **строго через CDC-консоль**; при старте не опрашивается, отключена (`EJECTED`) и защищена от записи (`READ-ONLY`).
 
 * **VID:PID:** `CAFE:4003` (IAD Composite — Windows автоматически загружает `usbccgp.sys` + `usbser.sys` + `USBSTOR` с двумя логическими устройствами: `AM335x BBB microSD MSC USB Device` и `AM335x BBB eMMC MSC USB Device`).
-* **Скорость по умолчанию:** `AM335X_USB0_HS_NEGOTIATION = ON` (High-Speed `480 Мбит/с`; при необходимости переключается в `OFF` — Full-Speed `12 Мбит/с` через CMake Cache).
+* **Скорость по умолчанию:** `AM335X_USB0_HIGH_SPEED = OFF` (Full-Speed, 12 Мбит/с). Для разрешения High-Speed (480 Мбит/с) задайте `ON` в CMake Cache.
 * **Арбитраж доступа:** каждый накопитель защищён собственным мьютексом FreeRTOS (`g_sd_mutex` и `g_emmc_mutex`), так что операции с `MMC1` и команды в CDC-консоли не блокируют обмен с `MMC0`.
 
 ---
@@ -123,11 +125,11 @@ cmake --preset relwithdebinfo
 cmake --build --preset usb0-cdc-msc-relwithdebinfo
 
 # Release (-Os -g0, только UART0 без SEGGER_RTT, MLO + APP.BIN = 118 344 байт для microSD)
-cmake --preset release -DAM335X_USB0_HS_NEGOTIATION=ON
+cmake --preset release -DAM335X_USB0_HIGH_SPEED=ON
 cmake --build --preset usb0-cdc-msc-release
 ```
 
-Для стабильной работы на `1000 МГц` + USB0 + MMC0/MMC1 используйте внешнее питание `5 В`. Переключать `AM335X_USB0_HS_NEGOTIATION` (`ON` ↔ `OFF`) в VS Code можно через `Ctrl+Shift+P` → **`CMake: Edit CMake Cache (UI)`** → **Save**.
+Для стабильной работы на `1000 МГц` + USB0 + MMC0/MMC1 используйте внешнее питание `5 В`. Переключать `AM335X_USB0_HIGH_SPEED` (`ON` ↔ `OFF`) в VS Code можно через `Ctrl+Shift+P` → **`CMake: Edit CMake Cache (UI)`** → **Save**.
 
 ---
 

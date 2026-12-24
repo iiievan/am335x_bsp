@@ -11,9 +11,25 @@ function(am335x_use_hdmi_display target)
     target_include_directories(${target} PRIVATE "${display_dir}")
 endfunction()
 
-option(AM335X_USB1_HS_NEGOTIATION "Allow USB1 host high-speed negotiation during reset" OFF)
+# Preserve each build directory's previous setting once. Explicit new keys win.
+foreach(port IN ITEMS USB0 USB1)
+    set(old_key "AM335X_${port}_HS_NEGOTIATION")
+    set(new_key "AM335X_${port}_HIGH_SPEED")
+    if(DEFINED CACHE{${old_key}})
+        if(NOT DEFINED ${new_key})
+            set(${new_key} "${${old_key}}" CACHE BOOL "Allow High-Speed on ${port}")
+        endif()
+        message(STATUS "Retiring ${old_key}. Use ${new_key}=${${new_key}}")
+        unset(${old_key} CACHE)
+    endif()
+endforeach()
+unset(old_key)
+unset(new_key)
+
+option(AM335X_USB0_HIGH_SPEED "USB0 Device (miniUSB, CDC/MSC): ON allows High-Speed, OFF forces Full-Speed" OFF)
+option(AM335X_USB1_HIGH_SPEED "USB1 Host (USB-A): ON allows High-Speed, OFF disables High-Speed" ON)
 option(AM335X_USB1_USE_IRQ "Drive USB1 host events through AINTC IRQ 19" ON)
-option(AM335X_USB0_HS_NEGOTIATION "Allow High-Speed chirp negotiation on USB0 Device" ON)
+message(STATUS "USB0 Device HIGH_SPEED=${AM335X_USB0_HIGH_SPEED} | USB1 Host HIGH_SPEED=${AM335X_USB1_HIGH_SPEED}")
 
 function(am335x_use_usb1_host target)
     set(host_dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/usb1_device_info/src")
@@ -21,7 +37,7 @@ function(am335x_use_usb1_host target)
         "${host_dir}/DeviceEnumerator.cpp")
     target_include_directories(${target} PRIVATE "${host_dir}")
     target_compile_definitions(${target} PRIVATE
-        AM335X_USB1_HS_NEGOTIATION=$<BOOL:${AM335X_USB1_HS_NEGOTIATION}>
+        AM335X_USB1_HIGH_SPEED=$<BOOL:${AM335X_USB1_HIGH_SPEED}>
         AM335X_USB1_USE_IRQ=$<BOOL:${AM335X_USB1_USE_IRQ}>)
 endfunction()
 

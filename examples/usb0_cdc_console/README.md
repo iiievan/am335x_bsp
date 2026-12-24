@@ -51,11 +51,11 @@ COM-порт (`CDC ACM`, `USB\Class_02&SubClass_02&Prot_00`, `VID:PID = CAFE:400
 | `EP2 IN` | `0x82` | Device → Host | Bulk | `64 B` / `512 B` | Передача данных в терминал ПК |
 
 * Итоговый расход FIFO: **`200 B`** в Full-Speed (`64 + 8 + 64 + 64`) и **`1096 B`** в High-Speed (`64 + 8 + 512 + 512`).
-* **Параметры скорости (`AM335X_USB0_HS_NEGOTIATION`):**
-  * По умолчанию `AM335X_USB0_HS_NEGOTIATION=OFF` (`HS=0`, **Full-Speed 12 Мбит/с**) — рекомендуется при работе через 12-мегабитные USB-изоляторы (`ADuM3160`/`ADuM4160`), чтобы исключить ложное эхо High-Speed Chirp-K.
+* **Параметры скорости (`AM335X_USB0_HIGH_SPEED`):**
+  * По умолчанию `AM335X_USB0_HIGH_SPEED=OFF` (`HS=0`, **Full-Speed 12 Мбит/с**) — рекомендуется при работе через 12-мегабитные USB-изоляторы (`ADuM3160`/`ADuM4160`), чтобы исключить ложное эхо High-Speed Chirp-K.
   * При прямом подключении `mini-B` к ПК без Full-Speed изолятора можно включить High-Speed (`480 Мбит/с`):
     ```bash
-    cmake --preset debug -DAM335X_USB0_HS_NEGOTIATION=ON
+    cmake --preset debug -DAM335X_USB0_HIGH_SPEED=ON
     cmake --build --preset usb0-cdc-console-debug
     ```
 

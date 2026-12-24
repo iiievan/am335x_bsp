@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 // USB1 (Type-A port on BeagleBone Black) is rhport 1 in Host mode
-#if defined(AM335X_USB1_HS_NEGOTIATION) && AM335X_USB1_HS_NEGOTIATION
+#if defined(AM335X_USB1_HIGH_SPEED) && AM335X_USB1_HIGH_SPEED
 #define CFG_TUSB_RHPORT1_MODE     (OPT_MODE_HOST | OPT_MODE_HIGH_SPEED)
 #else
 #define CFG_TUSB_RHPORT1_MODE     (OPT_MODE_HOST | OPT_MODE_FULL_SPEED)

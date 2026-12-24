@@ -25,6 +25,11 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 #endif
 #include "tusb.h"
+#if AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER
+#include "device/dcd.h"
+#include "drivers/pmic/Tps65217.hpp"
+#include "UsbPowerGate.hpp"
+#endif
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -104,6 +109,14 @@ volatile bool g_write_in_progress = false;
 volatile uint8_t g_write_lun = 0;
 volatile uint32_t g_write_started_ms = 0;
 volatile bool g_cdc_ever_opened = false;
+// Invalidates delayed CLI media operations across an unplug or a new configuration.
+volatile uint32_t g_session = 0;
+#if AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER
+volatile bool g_usb_allowed = false;
+volatile bool g_reset_requested = false;
+#else
+constexpr bool g_usb_allowed = true;
+#endif
 
 // Zero-overhead in-memory flight recorder (no UART/RTT I/O in USB hot path).
 enum class EventKind : uint8_t {
@@ -363,12 +376,12 @@ bool InitEmmcLocked() noexcept {
 }
 
 void CdcWriteStr(const char* text) noexcept {
-    if (!tud_cdc_connected() || text == nullptr) {
+    if (!g_usb_allowed || !tud_cdc_connected() || text == nullptr) {
         return;
     }
     const size_t len = std::strlen(text);
     size_t sent = 0;
-    while (sent < len && tud_cdc_connected()) {
+    while (g_usb_allowed && sent < len && tud_cdc_connected()) {
         const uint32_t chunk = tud_cdc_write(text + sent, static_cast<uint32_t>(len - sent));
         sent += chunk;
         if (sent < len) {
@@ -381,6 +394,9 @@ void CdcWriteStr(const char* text) noexcept {
 }
 
 void DetachAllForReset() noexcept {
+#if AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER
+    g_reset_requested = true;
+#endif
     // Gracefully detach both media and re-lock eMMC to RO before disconnecting USB0.
     {
         const ScopedMutex lock_sd(g_sd_mutex);
@@ -495,6 +511,7 @@ void PrintEmmcInfo() noexcept {
 }
 
 void HandleSdSwitchMode(bool want_ro) noexcept {
+    const uint32_t session = g_session;
     bool was_attached = false;
     {
         const ScopedMutex lock(g_sd_mutex);
@@ -515,6 +532,7 @@ void HandleSdSwitchMode(bool want_ro) noexcept {
                             : "\r\nSwitching LUN0 microSD to READ/WRITE (re-mounting)...");
         vTaskDelay(pdMS_TO_TICKS(1200));
         const ScopedMutex lock(g_sd_mutex);
+        if (session != g_session || !g_usb_allowed || !lock.locked()) return;
         if (lock.locked() && g_sd_ready) {
             g_sd_unit_attention = true;
             g_sd_ejected = false;
@@ -526,6 +544,7 @@ void HandleSdSwitchMode(bool want_ro) noexcept {
 }
 
 void HandleEmmcAttach() noexcept {
+    const uint32_t session = g_session;
     bool ok = false;
     bool already_attached = false;
     bool switched_to_ro = false;
@@ -561,6 +580,7 @@ void HandleEmmcAttach() noexcept {
         CdcWriteStr("\r\nRe-mounting LUN1 eMMC in READ-ONLY mode...");
         vTaskDelay(pdMS_TO_TICKS(1200));
         const ScopedMutex lock(g_emmc_mutex);
+        if (session != g_session || !g_usb_allowed || !lock.locked()) return;
         if (lock.locked() && g_emmc_ready) {
             g_emmc_read_only = true;
             g_emmc_unit_attention = true;
@@ -589,6 +609,7 @@ void HandleEmmcEject() noexcept {
 }
 
 void HandleEmmcRo() noexcept {
+    const uint32_t session = g_session;
     bool was_attached = false;
     {
         const ScopedMutex lock(g_emmc_mutex);
@@ -607,6 +628,7 @@ void HandleEmmcRo() noexcept {
         CdcWriteStr("\r\nSwitching LUN1 eMMC to READ-ONLY (re-mounting)...");
         vTaskDelay(pdMS_TO_TICKS(1200));
         const ScopedMutex lock(g_emmc_mutex);
+        if (session != g_session || !g_usb_allowed || !lock.locked()) return;
         if (lock.locked() && g_emmc_ready) {
             g_emmc_read_only = true;
             g_emmc_unit_attention = true;
@@ -618,6 +640,7 @@ void HandleEmmcRo() noexcept {
 }
 
 void HandleEmmcRwConfirm() noexcept {
+    const uint32_t session = g_session;
     bool attached = false;
     bool already_rw = false;
     {
@@ -632,7 +655,7 @@ void HandleEmmcRwConfirm() noexcept {
         } else {
             already_rw = !g_emmc_read_only;
             if (!already_rw) {
-                g_emmc_read_only = false;
+                // Keep write protection until the delay and session checks complete.
                 // Re-cycle LUN1 so Windows clears its cached write-protect flag.
                 g_emmc_ejected = true;
                 g_emmc_unit_attention = false;
@@ -651,11 +674,11 @@ void HandleEmmcRwConfirm() noexcept {
         CdcWriteStr("\r\nUnlocking LUN1 eMMC for READ/WRITE (re-mounting)...");
         vTaskDelay(pdMS_TO_TICKS(1200));
         const ScopedMutex lock(g_emmc_mutex);
-        if (lock.locked() && g_emmc_ready) {
-            g_emmc_read_only = false;
-            g_emmc_unit_attention = true;
-            g_emmc_ejected = false;
-        }
+        if (session != g_session || !g_usb_allowed || !lock.locked()) return;
+        if (!g_emmc_ready || !g_emmc_ejected) return;
+        g_emmc_read_only = false;
+        g_emmc_unit_attention = true;
+        g_emmc_ejected = false;
     }
 
     LOG_W(kTag, "CLI unlocked LUN1 eMMC mode -> READ/WRITE");
@@ -1433,7 +1456,7 @@ void UsbDeviceTask(void* param) {
 
     const tusb_rhport_init_t dev_init = {
         TUSB_ROLE_DEVICE,
-        (AM335X_USB0_HS_NEGOTIATION != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
+        (AM335X_USB0_HIGH_SPEED != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
     };
     if (!tusb_rhport_init(kUsb0Rhport, &dev_init)) {
         LOG_E(kTag, "TinyUSB tusb_rhport_init(USB0, DEVICE) failed");
@@ -1443,12 +1466,71 @@ void UsbDeviceTask(void* param) {
     LOG_I(kTag,
           "TinyUSB Composite task running on USB0 (IRQ 18, CDC + Dual-LUN MSC, HS allowed=%u, "
           "MSC buf=%uB; LUN1 eMMC EJECTED/RO)",
-          unsigned(AM335X_USB0_HS_NEGOTIATION),
+          unsigned(AM335X_USB0_HIGH_SPEED),
           unsigned(CFG_TUD_MSC_EP_BUFSIZE));
 
+#if AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER
+    using DRIVERS::PMIC::Tps65217;
+    // The pre-scheduler PMIC owner has released I2C0. Only this task uses it here.
+    HAL::I2C::Master bus(REGS::I2C::AM335x_I2C_0_BASE);
+    Tps65217 pmic(bus, HAL::USB::NowMs);
+    UsbPower::Gate gate;
+    bool bus_ready = false;
+    bool read_failed = false;
+    bool unplug_pending = false;
+    uint32_t last = HAL::USB::NowMs() - UsbPower::kPollMs;
+    LOG_I(kTag, "USB0 disconnected - waiting for stable external 5V (ACPWR)");
+    for (;;) {
+        // Software detach does not guarantee a hardware unplug interrupt.
+        // Drain queued events first: the FreeRTOS queue send can block if full.
+        if (unplug_pending && !tud_task_event_ready()) {
+            dcd_event_bus_signal(kUsb0Rhport, DCD_EVENT_UNPLUGGED, false);
+            tud_task_ext(0, false);
+            unplug_pending = false;
+        }
+        const uint32_t now = HAL::USB::NowMs();
+        if (!unplug_pending && !g_reset_requested && now - last >= UsbPower::kPollMs) {
+            last = now;
+            if (!bus_ready) bus_ready = bus.init(HAL::I2C::Speed::Standard) == HAL::I2C::Status::Ok;
+            uint8_t status = 0;
+            const bool ok = bus_ready && pmic.ReadReg(Tps65217::Reg::kStatus, status, 10u)
+                                           == HAL::I2C::Status::Ok;
+            if (!ok) {
+                bus_ready = false;
+                if (!read_failed) LOG_W(kTag, "USB0 disconnected - TPS65217 STATUS unavailable");
+            }
+            read_failed = !ok;
+            const auto action = gate.sample(now, ok, status);
+            if (action == UsbPower::Action::Disconnect) {
+                ++g_session;
+                g_usb_allowed = false;
+                tud_disconnect();
+                unplug_pending = true;
+                LOG_W(kTag, "USB0 disconnected - %s (STATUS=%02X)",
+                      ok ? "external 5V lost" : "PMIC read failed", unsigned(status));
+            } else if (action == UsbPower::Action::Connect) {
+                // Never inherit an eMMC write unlock from a previous power session.
+                {
+                    const ScopedMutex lock(g_emmc_mutex, portMAX_DELAY);
+                    g_emmc_ejected = true;
+                    g_emmc_read_only = true;
+                    g_emmc_unit_attention = false;
+                }
+                if (!g_reset_requested) {
+                    g_usb_allowed = true;
+                    tud_connect();
+                    LOG_I(kTag, "USB0 connect enabled - external 5V stable (STATUS=%02X)", unsigned(status));
+                }
+            }
+        }
+        // Bound idle sleep even if the USB cable is absent; poll in task context.
+        tud_task_ext(10, false);
+    }
+#else
     for (;;) {
         tud_task();
     }
+#endif
 }
 
 void CdcConsoleTask(void* param) {
@@ -1457,9 +1539,16 @@ void CdcConsoleTask(void* param) {
     size_t line_len = 0;
     bool was_connected = false;
     bool prev_was_cr = false;
+    uint32_t cli_session = g_session;
 
     for (;;) {
-        const bool connected = tud_cdc_connected();
+        if (cli_session != g_session) {
+            cli_session = g_session;
+            line_len = 0;
+            prev_was_cr = false;
+            was_connected = false;
+        }
+        const bool connected = g_usb_allowed && tud_cdc_connected();
         if (connected && !was_connected) {
             was_connected = true;
             g_cdc_ever_opened = true;
@@ -1481,13 +1570,14 @@ void CdcConsoleTask(void* param) {
             LOG_I(kTag, "CDC host terminal closed");
         }
 
-        while (tud_cdc_available() > 0u) {
+        while (g_usb_allowed && tud_cdc_available() > 0u) {
             uint8_t buf[64]{};
+            const uint32_t rx_session = g_session;
             const uint32_t n = tud_cdc_read(buf, sizeof(buf));
             if (n > 0u) {
                 RecordEvent(EventKind::kCdcRx, buf[0], static_cast<uint16_t>(n), n);
             }
-            for (uint32_t i = 0; i < n; ++i) {
+            for (uint32_t i = 0; i < n && g_usb_allowed && rx_session == g_session; ++i) {
                 const char c = static_cast<char>(buf[i]);
                 if (c == '\n' && prev_was_cr) {
                     prev_was_cr = false;
@@ -1851,6 +1941,7 @@ void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const* p_line_coding)
 }
 
 void tud_mount_cb(void) {
+    ++g_session;
     const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
     RecordEvent(EventKind::kMount, s.address, static_cast<uint16_t>(s.speed), s.irq_count);
     if (g_sd_ready) {
@@ -1872,6 +1963,7 @@ void tud_mount_cb(void) {
 }
 
 void tud_umount_cb(void) {
+    ++g_session;
     RecordEvent(EventKind::kUmount, 0u, 0u, 0u);
     // Re-lock and detach eMMC whenever USB host disconnects.
     {
@@ -2047,6 +2139,7 @@ int32_t tud_msc_write10_cb(uint8_t lun,
                            uint32_t offset,
                            uint8_t* buffer,
                            uint32_t bufsize) {
+    if (!g_usb_allowed) return -1;
     if (lun == kLunSd) {
         return HandleWrite10(lun, g_sd_card, g_sd_mutex, g_sd_ready, g_sd_ejected, g_sd_read_only,
                              g_sd_write_blocks, g_sd_io_errors, g_sd_write_calls,

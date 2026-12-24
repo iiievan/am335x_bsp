@@ -98,7 +98,7 @@ int main() {
     }
 
     UsbHostPort port(PortId::kUsb1,
-                     AM335X_USB1_HS_NEGOTIATION != 0,
+                     AM335X_USB1_HIGH_SPEED != 0,
                      AM335X_USB1_USE_IRQ != 0);
     for (;;) {
         if (!port.Start()) return 1;

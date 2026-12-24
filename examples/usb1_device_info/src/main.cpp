@@ -65,11 +65,11 @@ int main() {
     LOG_I(kTag,
           "BBB USB1 Device Info (HAL::USB Host, IRQ=%u HS=%u DCACHE=%u)",
           unsigned(AM335X_USB1_USE_IRQ != 0),
-          unsigned(AM335X_USB1_HS_NEGOTIATION != 0),
+          unsigned(AM335X_USB1_HIGH_SPEED != 0),
           unsigned(AM335X_USB1_DCACHE != 0));
 
     UsbHostPort host_port(PortId::kUsb1,
-                          AM335X_USB1_HS_NEGOTIATION != 0,
+                          AM335X_USB1_HIGH_SPEED != 0,
                           AM335X_USB1_USE_IRQ != 0);
     if (!host_port.Start()) {
         return 1;
