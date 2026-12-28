@@ -1,4 +1,4 @@
-set(REPLICLAY_TEST_TARGET am335x_repliclay_stepper_test)
+function(add_x8_bench REPLICLAY_TEST_TARGET MOTOR)
 
 set(FREERTOS_LOG_RTT 1)
 set(FREERTOS_LOG_UART 1)
@@ -11,7 +11,7 @@ else()
     list(APPEND REPLICLAY_LOG_LIBRARIES am335x::log_rtt)
 endif()
 
-add_am335x_firmware(${REPLICLAY_TEST_TARGET}
+add_am335x_firmware(${REPLICLAY_TEST_TARGET} ELF_ONLY
     LINKER_SCRIPT
         "${PROJECT_SOURCE_DIR}/examples/freertos/am335x_freertos.ld"
     SOURCES
@@ -28,6 +28,7 @@ add_am335x_firmware(${REPLICLAY_TEST_TARGET}
         "${PROJECT_SOURCE_DIR}/examples/freertos/src"
         "${PROJECT_SOURCE_DIR}/examples/freertos/config"
     COMPILE_DEFINITIONS
+        X8_MOTOR=${MOTOR}
         AM335X_FREERTOS=1
         AM335X_FREERTOS_LOG_RTT=${FREERTOS_LOG_RTT}
         AM335X_FREERTOS_LOG_UART=${FREERTOS_LOG_UART}
@@ -46,4 +47,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm
     target_compile_options(${REPLICLAY_TEST_TARGET} PRIVATE -mno-unaligned-access)
 endif()
 
+endfunction()
+add_x8_bench(am335x_repliclay_stepper_test 0)
+add_x8_bench(am335x_x8_motor 1)
 add_subdirectory(iref_cal)

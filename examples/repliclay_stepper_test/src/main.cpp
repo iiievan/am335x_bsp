@@ -10,6 +10,10 @@
 #include "FreeRTOS.h"
 #include "RepliClayBoard.hpp"
 #include "StepGen.hpp"
+#include "Bench.hpp"
+#include "regs/GPIO.hpp"
+#include "regs/CONTROL_MODULE.hpp"
+#include "hal/boards/repliclay_iref.hpp"
 #include "hal/USB/UsbTypes.hpp"
 #include "hal/USB/tusb_dcd_am335x.hpp"
 #include "hal/boards/beaglebone_black.hpp"
@@ -71,267 +75,72 @@ void CdcPrintf(const char* fmt, ...) noexcept {
     CdcWriteStr(buf);
 }
 
-bool ParseAxis(const char* token, Axis& out) noexcept {
-    if (token == nullptr || token[0] == '\0' || token[1] != '\0') {
-        return false;
+constexpr uint32_t kFaultMask = 0x3Eu;
+struct Diag {
+    uint32_t data, oe;
+    uint32_t pad[5]; // X Y Z E H
+    bool valid() const noexcept {
+        if ((oe & kFaultMask) != kFaultMask) return false;
+        for (auto v : pad) if ((v & 0x27u) != 0x27u) return false; // mode 7, RXACTIVE
+        return true;
     }
-    switch (static_cast<char>(std::tolower(static_cast<unsigned char>(token[0])))) {
-        case 'x': out = Axis::X; return true;
-        case 'y': out = Axis::Y; return true;
-        case 'z': out = Axis::Z; return true;
-        case 'e': out = Axis::E; return true;
-        case 'h': out = Axis::H; return true;
-        default: return false;
-    }
+    unsigned level(unsigned bit) const noexcept { return (data >> bit) & 1u; }
+};
+Diag ReadDiag() noexcept {
+    const auto& bank = *REGS::GPIO::AM335x_GPIO_2;
+    const auto& c = *REGS::CONTROL_MODULE::AM335x_CONTROL_MODULE;
+    return {bank.DATAIN.reg, bank.OE.reg,
+            {c.conf_gpmc_wen.reg, c.conf_gpmc_ben0_cle.reg, c.conf_gpmc_advn_ale.reg,
+             c.conf_gpmc_clk.reg, c.conf_gpmc_oen_ren.reg}};
 }
-
-const char* AxisName(Axis axis) noexcept {
-    switch (axis) {
-        case Axis::X: return "X";
-        case Axis::Y: return "Y";
-        case Axis::Z: return "Z";
-        case Axis::E: return "E";
-        case Axis::H: return "H";
+#if X8_MOTOR
+constexpr char profile[]="MOTOR X8 ONLY";
+constexpr char commands[]="arm x8 | hold | up (+50 to 300) | fwd | rev | turn";
+#else
+constexpr char profile[]="LOGIC NO MOTORS";
+constexpr char commands[]="probe | ref 150 | ref 200 | ref 250 | ref 300";
+#endif
+namespace Iref = HAL::BOARD::REPLICLAY::Iref;
+// TinyUSB callbacks run on the device task. Remember even short link losses.
+uint32_t link_epoch=0;
+uint32_t accepted_epoch=0;
+void LinkLost(){ __atomic_fetch_add(&link_epoch,1u,__ATOMIC_RELAXED); }
+uint32_t Epoch(){ return __atomic_load_n(&link_epoch,__ATOMIC_RELAXED); }
+struct Hardware {
+    bool healthy() {
+        return Epoch()==accepted_epoch && g_board.InitStatus().ready && tud_cdc_connected() && !tud_suspended()
+            && ReadDiag().valid() && !g_board.FaultActive();
     }
-    return "?";
+    bool settled(){return g_board.Settled();}
+    bool enable(){return healthy() && !g_board.GetAxisCurrentMa(Axis::X) &&
+        g_board.SetXyzEnabled(true)==HAL::SPI::Status::Ok;}
+    bool disable(){return g_board.InitStatus().ready &&
+        g_board.SetAllSteppersEnabled(false)==HAL::SPI::Status::Ok;}
+    bool write(unsigned ma){return (!ma || healthy()) &&
+        g_board.SetAxisCurrentMa(Axis::X,uint16_t(ma))==HAL::I2C::Status::Ok;}
+    bool move(int steps,unsigned hz){return healthy() && g_stepgen.Start(Axis::X,steps,hz);}
+    bool busy(){return g_stepgen.IsBusy();}
+    unsigned done(){return g_stepgen.StepsDone();}
+    void halt(){g_stepgen.Stop();RepliClayBoard::SetDirPin(Axis::X,false);}
+} hw;
+X8::Bench<X8_MOTOR!=0,Hardware> bench{hw};
+
+void PrintStatus() {
+    const auto d=ReadDiag();
+    uint16_t n=0;
+    (void)Iref::Ticks(0,bench.requested,n);
+    const auto uv=Iref::Voltage(0,n);
+    CdcPrintf("\r\n%s %s init=%u GPIO_OK=%u FAULT_N=%02X (want 3E) Settled=%u"
+              "\r\nXYZ_cmd=%u EH_cmd=0 N=%u C43_est=%u uV nominal_if_enabled=%u mA target=%u pulses_last=%u\r\n> ",
+              profile,X8::Name(bench.state),unsigned(g_board.InitStatus().ready),unsigned(d.valid()),
+              unsigned(d.data&kFaultMask),unsigned(hw.settled()),unsigned(bench.enabled),
+              unsigned(n),unsigned(uv),unsigned(Iref::NominalMa(uv)),bench.target,hw.done());
 }
-
-size_t SplitArgs(char* line, char* argv[], size_t max_args) noexcept {
-    size_t argc = 0;
-    char* p = line;
-    while (*p != '\0' && argc < max_args) {
-        while (*p == ' ' || *p == '\t') {
-            ++p;
-        }
-        if (*p == '\0') {
-            break;
-        }
-        argv[argc++] = p;
-        while (*p != '\0' && *p != ' ' && *p != '\t') {
-            ++p;
-        }
-        if (*p != '\0') {
-            *p++ = '\0';
-        }
-    }
-    return argc;
-}
-
-void PrintHelp() noexcept {
-    CdcWriteStr(
-        "\r\nRepliClay v1.0 Stepper Bench Commands:\r\n"
-        "  help\r\n"
-        "  status\r\n"
-        "  endstops\r\n"
-        "  motor enable xyz  (X8 only, physically unplug Y Z E H before power)\r\n"
-        "  motor disable\r\n"
-        "  motor current x <100|150|200|250|300> (one 50 mA step at rest)\r\n"
-        "  motor move x <signed steps 1..3200> <Hz 1..400>\r\n"
-        "  motor stop\r\n"
-        "  fan <0..3> <0..100>\r\n"
-        "  uptime\r\n> ");
-}
-
-namespace Pwm = HAL::BOARD::REPLICLAY::Pwm;
-void PrintReference() noexcept {
-    using P = DRIVERS::PWM::Pca9685;
-    const unsigned ma = g_board.GetAxisCurrentMa(Axis::X);
-    CdcPrintf("\r\nX8 ONLY DD27=%u mV | X target=%u mA | C43 calc=%u mV | PWM=%u/4096",
-        unsigned(Pwm::kPcaVddMv), ma, unsigned(P::Tmc2100VrefMvForCurrentMa(ma)),
-        unsigned(P::Tmc2100DutyTicksForCurrentMa(ma, Pwm::kTmcRsenseMohm, Pwm::kPcaVddMv)));
-}
-void PrintStatus() noexcept {
-    PrintReference();
-    const auto& st = g_board.InitStatus();
-    CdcPrintf("\r\nReady=%u I2C=%s Fault=%u Settled=%u (frame is software state)",
-              unsigned(st.ready), HAL::I2C::status_name(st.pca_report.i2c_status),
-              unsigned(g_board.FaultActive()), unsigned(g_board.Settled()));
-    const auto frame = g_board.ShiftReg().BuildFrame();
-    CdcPrintf(
-        "\r\nPCA9685 @0x7F: %s (freq=%lu Hz, pre=%u)\r\n"
-        "SPI1 5x595:    %s (%lu Hz, frame=%02X %02X %02X %02X %02X)\r\n"
-        "Steppers EN:   XYZ=%s  EH=%s\r\n"
-        "Setpoints (mA): X=%u Y=%u Z=%u E=%u H=%u\r\n"
-        "StepGen:       %s (axis=%s rem=%lu done=%lu @ %lu Hz)\r\n> ",
-        st.pca_ok ? "OK" : "ERR",
-        static_cast<unsigned long>(st.pca_report.actual_freq_hz),
-        static_cast<unsigned>(st.pca_report.prescale_readback),
-        (st.spi_ok && st.sr_ok) ? "OK" : "ERR",
-        static_cast<unsigned long>(st.spi_actual_hz),
-        frame[0], frame[1], frame[2], frame[3], frame[4],
-        g_board.ShiftReg().IsXyzEnabled() ? "ON" : "OFF",
-        g_board.ShiftReg().IsEhEnabled() ? "ON" : "OFF",
-        static_cast<unsigned>(g_board.GetAxisCurrentMa(Axis::X)),
-        static_cast<unsigned>(g_board.GetAxisCurrentMa(Axis::Y)),
-        static_cast<unsigned>(g_board.GetAxisCurrentMa(Axis::Z)),
-        static_cast<unsigned>(g_board.GetAxisCurrentMa(Axis::E)),
-        static_cast<unsigned>(g_board.GetAxisCurrentMa(Axis::H)),
-        g_stepgen.IsBusy() ? "BUSY" : "IDLE",
-        AxisName(g_stepgen.ActiveAxis()),
-        static_cast<unsigned long>(g_stepgen.StepsRemaining()),
-        static_cast<unsigned long>(g_stepgen.StepsDone()),
-        static_cast<unsigned long>(g_stepgen.ActiveFreqHz()));
-}
-
-void PrintEndstopsAndFaults() noexcept {
-    const auto es = g_board.ReadEndstops();
-    const auto fl = g_board.ReadFaults();
-    CdcPrintf(
-        "\r\nENDSTOPS: X1=%u X2=%u  Y1=%u Y2=%u  Z1=%u Z2=%u\r\n"
-        "FAULT_N:   X=%u  Y=%u  Z=%u  E=%u  H=%u\r\n> ",
-        unsigned(es.x1), unsigned(es.x2),
-        unsigned(es.y1), unsigned(es.y2),
-        unsigned(es.z1), unsigned(es.z2),
-        unsigned(fl.x), unsigned(fl.y), unsigned(fl.z),
-        unsigned(fl.e), unsigned(fl.h));
-}
-
-// Freestanding build. Reject suffixes, missing digits and overflows (including wrap to zero).
-long ParseNumber(const char* s) noexcept {
-    constexpr long invalid = -2147483647L - 1L;
-    bool neg = *s == '-';
-    if (neg || *s == '+') ++s;
-    if (!*s) return invalid;
-    long value = 0;
-    for (; *s; ++s) {
-        const int d = *s - '0';
-        if (d < 0 || d > 9 || value > (2147483647L - d) / 10L) return invalid;
-        value = value * 10L + d;
-    }
-    return neg ? -value : value;
-}
-
-void DisableBench() noexcept {
-    g_stepgen.Stop();
-    if (!g_board.InitStatus().spi_ok) return;
-    if (g_board.SetAllSteppersEnabled(false) == HAL::SPI::Status::Ok && g_board.InitStatus().ready)
-        (void)g_board.SetAxisCurrentMa(Axis::X, Pwm::kTmcSafeBenchCurrentMa);
-}
-
-void HandleMotorCommand(size_t argc, char* argv[]) noexcept {
-    if (argc < 2u) {
-        CdcWriteStr("\r\nUsage: motor <enable|disable|current|move|stop> ...\r\n> ");
-        return;
-    }
-
-    const char* sub = argv[1];
-    if (std::strcmp(sub, "stop") == 0) {
-        g_stepgen.Stop();
-        CdcWriteStr("\r\nSTEP stopped. Holding state unchanged.\r\n> ");
-        return;
-    }
-    if (std::strcmp(sub, "disable") == 0) {
-        DisableBench();
-        PrintStatus();
-        return;
-    }
-    if (!g_board.InitStatus().ready || !g_board.Settled() || g_board.FaultActive() ||
-        g_stepgen.IsBusy() || !tud_cdc_connected()) {
-        CdcWriteStr("\r\nBlocked. Check status, wait 700 ms.\r\n> ");
-        return;
-    }
-    const auto current = g_board.GetAxisCurrentMa(Axis::X);
-    if (std::strcmp(sub, "enable") == 0 && argc == 3 && !std::strcmp(argv[2], "xyz") &&
-        !g_board.Enabled(Axis::X) && current == Pwm::kTmcSafeBenchCurrentMa) {
-        const auto st = g_board.SetXyzEnabled(true);
-        CdcPrintf("\r\nXYZ enable request at 100 mA: %s\r\n> ", HAL::SPI::status_name(st));
-        return;
-    }
-    if (!g_board.Enabled(Axis::X) || argc < 3 || std::strcmp(argv[2], "x")) {
-        CdcWriteStr("\r\nX8 only. Use motor enable xyz first.\r\n> ");
-        return;
-    }
-    if (!std::strcmp(sub, "current") && argc == 4) {
-        const long target = ParseNumber(argv[3]);
-        if (!Pwm::BenchStep(current, target)) {
-            CdcWriteStr("\r\nOne 50 mA step only, range 100..300.\r\n> ");
-            return;
-        }
-        const auto st = g_board.SetAxisCurrentMa(Axis::X, static_cast<uint16_t>(target));
-        PrintReference();
-        CdcPrintf("\r\nI2C=%s. Check status and C43.\r\n> ", HAL::I2C::status_name(st));
-        return;
-    }
-    if (std::strcmp(sub, "move") == 0 && argc == 5) {
-        Axis axis{};
-        if (!ParseAxis(argv[2], axis)) {
-            CdcWriteStr("\r\nUnknown axis (use x, y, z, e, or h)\r\n> ");
-            return;
-        }
-        const long steps = ParseNumber(argv[3]);
-        const long hz = ParseNumber(argv[4]);
-        if (steps < -3200 || steps > 3200 || steps == 0 || hz < static_cast<long>(StepGen::kMinStepHz) ||
-            hz > 400) {
-            CdcWriteStr("\r\nInvalid steps (1..3200, signed) or hz (1..400)\r\n> ");
-            return;
-        }
-        if (g_stepgen.IsBusy()) {
-            CdcWriteStr("\r\nStepGen busy (run 'motor stop' or wait)\r\n> ");
-            return;
-        }
-        if (!g_board.Enabled(axis) || !g_board.GetAxisCurrentMa(axis)) {
-            CdcWriteStr("\r\nAxis disabled or zero setpoint.\r\n> ");
-            return;
-        }
-        const bool ok = g_stepgen.Start(axis, static_cast<int32_t>(steps), static_cast<uint32_t>(hz));
-        CdcPrintf("\r\nmove %s steps=%ld @ %ld Hz -> %s\r\n> ",
-                  AxisName(axis), steps, hz, ok ? "STARTED" : "FAILED");
-        return;
-    }
-
-    CdcWriteStr("\r\nUnknown motor subcommand (type 'help')\r\n> ");
-}
-
-void HandleCommand(char* cmd) noexcept {
-    char* argv[8]{};
-    const size_t argc = SplitArgs(cmd, argv, 8u);
-    if (argc == 0u) {
-        CdcWriteStr("\r\n> ");
-        return;
-    }
-
-    if (std::strcmp(argv[0], "help") == 0) {
-        PrintHelp();
-        return;
-    }
-    if (std::strcmp(argv[0], "status") == 0) {
-        PrintStatus();
-        return;
-    }
-    if (std::strcmp(argv[0], "endstops") == 0) {
-        PrintEndstopsAndFaults();
-        return;
-    }
-    if (std::strcmp(argv[0], "motor") == 0) {
-        HandleMotorCommand(argc, argv);
-        return;
-    }
-    if (std::strcmp(argv[0], "fan") == 0) {
-        if (!g_board.InitStatus().ready || g_stepgen.IsBusy() ||
-            g_board.ShiftReg().IsXyzEnabled() || g_board.ShiftReg().IsEhEnabled()) {
-            CdcWriteStr("\r\nFan locked. Check status and disable motors.\r\n> ");
-            return;
-        }
-        if (argc < 3u) {
-            CdcWriteStr("\r\nUsage: fan <0..3> <0..100>\r\n> ");
-            return;
-        }
-        const long idx = ParseNumber(argv[1]);
-        const long pct = ParseNumber(argv[2]);
-        if ((idx == 0 && pct != 100) || idx < 0 || idx > 3 || pct < 0 || pct > 100) {
-            CdcWriteStr("\r\nFAN0 fixed at 100%, FAN1..3 allow 0..100\r\n> ");
-            return;
-        }
-        const auto st = g_board.SetFanPercent(static_cast<uint8_t>(idx), static_cast<uint8_t>(pct));
-        CdcPrintf("\r\nFAN%ld = %ld%% -> %s\r\n> ", idx, pct, HAL::I2C::status_name(st));
-        return;
-    }
-    if (std::strcmp(argv[0], "uptime") == 0) {
-        CdcPrintf("\r\nUptime: %lu ms\r\n> ", static_cast<unsigned long>(HAL::USB::NowMs()));
-        return;
-    }
-
-    CdcPrintf("\r\nUnknown command '%s' (type 'help')\r\n> ", argv[0]);
+void HandleCommand(char* cmd) {
+    if(!std::strcmp(cmd,"help")) CdcPrintf("\r\n%s | status | off | !",commands);
+    else if(std::strcmp(cmd,"status") && !bench.command(cmd,HAL::USB::NowMs()))
+        CdcWriteStr("\r\nRejected. Check state, timer, GPIO and FAULT.");
+    PrintStatus();
 }
 
 void UsbDeviceTask(void* param) {
@@ -357,7 +166,7 @@ void CdcConsoleTask(void* param) {
     (void)param;
 
     // Initialize RepliClay hardware inside a FreeRTOS task so I2C/SPI timeouts & IRQs are live.
-    LOG_I(kTag, "X8 ONLY DD27=%u mV, 100..300 mA", unsigned(Pwm::kPcaVddMv));
+    LOG_I(kTag, "%s DD27=3300 mV", profile);
     const auto st = g_board.Init();
     g_stepgen.Init(&RepliClayBoard::SetStepPin, &RepliClayBoard::SetDirPin);
 
@@ -372,25 +181,32 @@ void CdcConsoleTask(void* param) {
 
     char line[128]{};
     size_t line_len = 0;
-    bool was_moving = false;
+
     bool was_connected = false;
     bool overflow = false;
 
     for (;;) {
         const bool connected = tud_cdc_connected();
-        const auto& sr = g_board.ShiftReg();
-        if ((!connected || g_board.FaultActive()) &&
-            (sr.IsXyzEnabled() || sr.IsEhEnabled() || g_stepgen.IsBusy())) {
-            DisableBench();
+        const auto epoch=Epoch();
+        bench.poll(HAL::USB::NowMs());
+        if(epoch!=accepted_epoch) {
+            accepted_epoch=epoch;
+            line_len=0;
+            overflow=false;
+            tud_cdc_read_flush();
         }
-        if (was_moving && !g_stepgen.IsBusy() && connected) {
-            CdcPrintf("\r\nSTEP idle, completed pulses=%lu. Check status.\r\n> ",
-                      static_cast<unsigned long>(g_stepgen.StepsDone()));
+        if(bench.event) {
+            LOG_I(kTag,"%s %s",profile,bench.event);
+            if(connected && was_connected) {
+                CdcPrintf("\r\n%s",bench.event);
+                PrintStatus();
+            }
+            bench.event=nullptr;
         }
-        was_moving = g_stepgen.IsBusy();
         if (connected && !was_connected) {
             overflow = false;
             was_connected = true;
+
             line_len = 0;
             CdcWriteStr("\r\n=== Glinomes RepliClay v1.0 Stepper Bench ===\r\nType 'help' + Enter\r\n");
             PrintStatus();
@@ -404,6 +220,12 @@ void CdcConsoleTask(void* param) {
             const uint32_t n = tud_cdc_read(buf, sizeof(buf));
             for (uint32_t i = 0; i < n; ++i) {
                 const char c = static_cast<char>(buf[i]);
+                if(c=='!') {
+                    bench.stop("emergency",true);
+                    line_len=0; overflow=false;
+                    tud_cdc_read_flush();
+                    break;
+                }
                 if (c == '\r' || c == '\n') {
                     line[line_len] = '\0';
                     if (overflow) CdcWriteStr("\r\nLine too long\r\n> ");
@@ -417,7 +239,7 @@ void CdcConsoleTask(void* param) {
                     line[line_len++] = c;
                     tud_cdc_write_char(c);
                     tud_cdc_write_flush();
-                } else if (c >= 0x20 && c <= 0x7E) {
+                } else {
                     overflow = true;
                 }
             }
@@ -457,8 +279,9 @@ void tud_mount_cb(void) {
     LOG_I(kTag, "USB0 mounted (%s, addr=%u)", SpeedName(s.speed), unsigned(s.address));
 }
 
-void tud_umount_cb(void) { LOG_I(kTag, "USB0 unmounted"); }
-void tud_suspend_cb(bool remote_wakeup_en) { (void)remote_wakeup_en; }
+void tud_cdc_line_state_cb(uint8_t, bool dtr, bool) { if(!dtr) LinkLost(); }
+void tud_umount_cb(void) { LinkLost(); LOG_I(kTag, "USB0 unmounted"); }
+void tud_suspend_cb(bool remote_wakeup_en) { LinkLost(); (void)remote_wakeup_en; }
 void tud_resume_cb(void) {}
 
 }  // extern "C"

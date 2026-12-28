@@ -1,3 +1,4 @@
+#include "hal/boards/repliclay_iref.hpp"
 #include "../../examples/i2c_eeprom/src/PwmStair.hpp"
 // Host unit test for DRIVERS::PWM::Pca9685 using an in-memory PCA9685 register model.
 #include <array>
@@ -147,8 +148,7 @@ Result Master::transfer(uint8_t address,
 }  // namespace HAL::I2C
 
 int main() {
-    static_assert(RC::BenchStep(100,150) && RC::BenchStep(300,250));
-    static_assert(!RC::BenchStep(100,300) && !RC::BenchStep(300,350) && !RC::BenchStep(100,50));
+    static_assert(RC::kTmcMaxContinuousMa == 300);
     using Bus = HAL::I2C::Master;
     static_assert(!Bus::AllowsAddress(0x7F, Bus::AddressPolicy::Standard));
     static_assert(!Bus::AllowsAddress(0, Bus::AddressPolicy::Standard));
@@ -198,12 +198,13 @@ int main() {
     assert(g_chip.prescale_ignored_while_awake == 0u);
 
     // 3. Channel duty ticks, Full-ON, Full-OFF, and readback
-    const uint16_t iref_x_ticks =
-        Pca9685::Tmc2100DutyTicksForCurrentMa(RC::kTmcSafeBenchCurrentMa, RC::kTmcRsenseMohm, RC::kPcaVddMv);
+    uint16_t iref_x_ticks=0;
+    assert(!HAL::BOARD::REPLICLAY::Iref::Ticks(0,100,iref_x_ticks));
+    assert(HAL::BOARD::REPLICLAY::Iref::Ticks(0,150,iref_x_ticks));
     assert(pwm.SetChannelDutyTicks(RC::Ch(RC::Channel::kIrefX), iref_x_ticks) == Status::Ok);
     uint16_t on_t = 0, off_t = 0;
     assert(pwm.GetChannelRaw(RC::Ch(RC::Channel::kIrefX), on_t, off_t) == Status::Ok);
-    assert(on_t == 0u && off_t == (RC::kPcaVddMv == 5000 ? 109u : 165u));
+    assert(on_t == 0u && off_t == 65u);
 
     assert(pwm.SetChannelDutyPermille(RC::Ch(RC::Channel::kFan0), 1000u) == Status::Ok);
     assert(pwm.GetChannelRaw(RC::Ch(RC::Channel::kFan0), on_t, off_t) == Status::Ok);
@@ -256,7 +257,7 @@ int main() {
     assert(pwm.SetAllOff() == Status::Nack);
     g_chip.inject_nack = false;
 
-    std::printf("pca9685_test: ALL PASSED (IREF 100mA -> %u ticks @ %lu Hz)\n",
+    std::printf("pca9685_test: ALL PASSED (IREF 150mA -> %u ticks @ %lu Hz)\n",
                 static_cast<unsigned>(iref_x_ticks),
                 static_cast<unsigned long>(rep.actual_freq_hz));
     return 0;

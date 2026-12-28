@@ -67,7 +67,7 @@ class RepliClayBoard final {
     [[nodiscard]] HAL::SPI::Status SetAxisMode(Axis axis, StepperMode mode) noexcept;
     [[nodiscard]] HAL::SPI::Status SetAllAxesMode(StepperMode mode) noexcept;
 
-    // Stepper RMS current (mA) via PCA9685 IREF_X/Y/Z/E/H (clamped to kTmcMaxContinuousMa).
+    // Stepper RMS current (mA) via PCA9685 IREF_X/Y/Z/E/H (reject outside bench limits, 0 = minimum reference only).
     [[nodiscard]] HAL::I2C::Status SetAxisCurrentMa(Axis axis, uint16_t current_ma) noexcept;
     [[nodiscard]] HAL::I2C::Status SetAllAxesCurrentMa(uint16_t current_ma) noexcept;
     [[nodiscard]] uint16_t GetAxisCurrentMa(Axis axis) const noexcept {

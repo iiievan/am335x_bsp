@@ -11,7 +11,7 @@ else()
     list(APPEND REPLICLAY_LOG_LIBRARIES am335x::log_rtt)
 endif()
 
-add_am335x_firmware(${REPLICLAY_TEST_TARGET}
+add_am335x_firmware(${REPLICLAY_TEST_TARGET} ELF_ONLY
     LINKER_SCRIPT
         "${PROJECT_SOURCE_DIR}/examples/freertos/am335x_freertos.ld"
     SOURCES

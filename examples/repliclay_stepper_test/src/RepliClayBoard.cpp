@@ -1,3 +1,4 @@
+#include "hal/boards/repliclay_iref.hpp"
 #include "RepliClayBoard.hpp"
 #ifdef REPLICLAY_IREF_CAL
 #include "../iref_cal/CalPoints.hpp"
@@ -166,10 +167,7 @@ BoardInitStatus RepliClayBoard::Init() noexcept {
     for (uint8_t ch = 0; ch < 16; ++ch) {
         if (CheckPwm(HAL::I2C::Status::Ok, ch, 0) != HAL::I2C::Status::Ok) return init_status_;
     }
-#ifndef REPLICLAY_IREF_CAL
-    if (SetAxisCurrentMa(Axis::X, RC::Pwm::kTmcSafeBenchCurrentMa) != HAL::I2C::Status::Ok ||
-        SetFanPercent(0, 100) != HAL::I2C::Status::Ok) return init_status_;
-#endif
+    axis_current_ma_.fill(0); // keep fan, heater and all references FULL OFF
     SetPwmOutputsEnabled(true);
     last_change_ms_ = BoardNowMs();
     init_status_.ready = true;
@@ -294,11 +292,11 @@ HAL::I2C::Status RepliClayBoard::SetCalTicks(uint16_t ticks) noexcept {
 #endif
 
 HAL::I2C::Status RepliClayBoard::SetAxisCurrentMa(Axis axis, uint16_t current_ma) noexcept {
-    if (current_ma > RC::Pwm::kTmcMaxContinuousMa) {
-        current_ma = RC::Pwm::kTmcMaxContinuousMa;
-    }
-    const uint16_t ticks = DRIVERS::PWM::Pca9685::Tmc2100DutyTicksForCurrentMa(
-        current_ma, RC::Pwm::kTmcRsenseMohm, RC::Pwm::kPcaVddMv, RC::Pwm::kTmcMaxVrefMv);
+    static_assert(RC::Pwm::kTmcRsenseMohm==100 && RC::Pwm::kPcaVddMv==3300);
+    uint16_t ticks=0;
+    if (!init_status_.ready || current_ma>RC::Pwm::kTmcMaxContinuousMa ||
+        !RC::Iref::Ticks(unsigned(axis),current_ma,ticks))
+        return HAL::I2C::Status::InvalidArgument;
     const auto ch = RC::Pwm::Ch(IrefChannelForAxis(axis));
     const auto st = CheckPwm(pca_.SetChannelDutyTicks(ch, ticks), ch, ticks);
     last_change_ms_ = BoardNowMs();

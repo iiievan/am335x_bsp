@@ -15,21 +15,14 @@ inline constexpr uint8_t kI2cAddress = 0x7Fu;
 inline constexpr uint8_t kAllCallAddress = 0x70u;
 inline constexpr uint8_t kEepromAddress = 0x54u;  // CAT24C256 (DD26): A0=GND, A1=GND, A2=+3.3V
 
-// Recommended PWM frequency for RC-filtered TMC2100 VREF (10k+4.7uF -> 10k+4.7uF).
+// Configured PWM frequency for RC-filtered TMC2100 VREF (10k+4.7uF -> 10k+4.7uF).
 inline constexpr uint32_t kDefaultFreqHz = 1526u;
 
 // Electrical parameters of the TMC2100-LA VREF & sense stage on RepliClay v1.0.
 inline constexpr uint16_t kPcaVddMv = 3300u;  // modified DD27, pin 28
 inline constexpr uint16_t kTmcRsenseMohm = 100u;       // R3/R4, R9/R10, R15/R16, R21/R22, R27/R28 = 0.1 Ohm
 inline constexpr uint16_t kTmcMaxVrefMv = 2500u;       // TMC2100 AIN_IREF full-scale limit
-inline constexpr uint16_t kTmcSafeBenchCurrentMa = 100u;  // Initial setpoint only. Verify VREF and phase current before use.
-inline constexpr uint16_t kTmcMaxContinuousMa = 300u;    // X8 bench setpoint cap only
-
-// Only allow a single manual 50 mA increment or decrement while holding.
-constexpr bool BenchStep(unsigned previous, long target) noexcept {
-    return target >= kTmcSafeBenchCurrentMa && target <= kTmcMaxContinuousMa &&
-           (target == long(previous) + 50L || target == long(previous) - 50L);
-}
+inline constexpr uint16_t kTmcMaxContinuousMa = 300u; // Nominal bench command ceiling only
 // PCA9685PW (28-TSSOP) channel numbers verified pin-by-pin from repliclay(2).NET:
 //   Pin 9  = LED3  -> HEATER_H   (VT3)
 //   Pin 10 = LED4  -> HEATER_HBP (VT5)
