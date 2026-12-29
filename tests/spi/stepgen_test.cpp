@@ -100,6 +100,24 @@ int main() {
     assert(!gen.IsBusy());
     assert(!g_last_step);
 
+    // Continuous timer must never fall back to a finite X8 move or wrap at 3200.
+    assert(!gen.StartStream(99) && !gen.StartStream(801));
+    assert(gen.StartStream(800));
+    assert(!gen.StartStream(100));
+    assert(gen.ActiveFreqHz()==100);
+    for(unsigned i=0;i<20000;i++) gen.OnTimerTick();
+    assert(gen.StepsDone()==10000 && gen.IsBusy() && gen.ActiveFreqHz()==800);
+    assert(g_reload_written==StepGen::ComputeReload(800));
+    gen.OnTimerTick();
+    gen.Stop();
+    assert(!g_last_step && !gen.IsBusy());
+    assert(gen.StartStream(100));
+    for(unsigned i=0;i<1000;i++) gen.OnTimerTick();
+    assert(gen.ActiveFreqHz()==100 && gen.StepsDone()==500);
+    gen.Stop();
+    assert(gen.Start(Axis::X,1,1000));
+    gen.OnTimerTick(); gen.OnTimerTick();
+    assert(!gen.IsBusy() && gen.StepsDone()==1);
     std::printf("stepgen_test: ALL PASSED (1000 Hz reload=0x%08lX)\n",
                 static_cast<unsigned long>(g_reload_written));
     return 0;

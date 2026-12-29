@@ -11,6 +11,10 @@
 #include "RepliClayBoard.hpp"
 #include "StepGen.hpp"
 #include "Bench.hpp"
+#if XYZ_THERMAL
+#include "Thermal.hpp"
+#include "drivers/pmic/Tps65217.hpp"
+#endif
 #include "regs/GPIO.hpp"
 #include "regs/CONTROL_MODULE.hpp"
 #include "hal/boards/repliclay_iref.hpp"
@@ -93,7 +97,10 @@ Diag ReadDiag() noexcept {
             {c.conf_gpmc_wen.reg, c.conf_gpmc_ben0_cle.reg, c.conf_gpmc_advn_ale.reg,
              c.conf_gpmc_clk.reg, c.conf_gpmc_oen_ren.reg}};
 }
-#if X8_MOTOR
+#if XYZ_THERMAL
+constexpr char profile[]="XYZ THERMAL";
+constexpr char commands[]="arm xyz | hold | run | slow | up | down | stop";
+#elif X8_MOTOR
 constexpr char profile[]="MOTOR X8 ONLY";
 constexpr char commands[]="arm x8 | hold | up (+50 to 300) | fwd | rev | turn";
 #else
@@ -106,6 +113,59 @@ uint32_t link_epoch=0;
 uint32_t accepted_epoch=0;
 void LinkLost(){ __atomic_fetch_add(&link_epoch,1u,__ATOMIC_RELAXED); }
 uint32_t Epoch(){ return __atomic_load_n(&link_epoch,__ATOMIC_RELAXED); }
+#if XYZ_THERMAL
+// One DMTimer4 ISR, three direct GPIO writes. No serial scheduling of axes.
+constexpr Axis motors[]={Axis::X,Axis::Y,Axis::Z};
+void GroupStep(Axis, bool high) noexcept {
+    for(auto a:motors) RepliClayBoard::SetStepPin(a,high);
+}
+void GroupDir(Axis, bool positive) noexcept {
+    for(auto a:motors) RepliClayBoard::SetDirPin(a,positive);
+}
+struct GroupHardware {
+    bool external=false;
+    bool healthy() {
+        return external && Epoch()==accepted_epoch && g_board.InitStatus().ready &&
+               tud_cdc_connected() && !tud_suspended() && ReadDiag().valid() && !g_board.FaultActive();
+    }
+    bool settled() {return g_board.Settled();}
+    bool enable() {
+        for(auto a:motors) if(g_board.GetAxisCurrentMa(a)) return false;
+        return healthy() && g_board.SetXyzEnabled(true)==HAL::SPI::Status::Ok;
+    }
+    bool disable() {
+        return g_board.InitStatus().ready && g_board.SetAllSteppersEnabled(false)==HAL::SPI::Status::Ok;
+    }
+    bool write(unsigned ma) {
+        for(auto a:motors) {
+            if(ma && !healthy()) return false;
+            if(g_board.SetAxisCurrentMa(a,uint16_t(ma))!=HAL::I2C::Status::Ok) return false;
+        }
+        return true;
+    }
+    bool start(unsigned hz) {return healthy() && g_stepgen.StartStream(hz);}
+    bool busy() {return g_stepgen.IsBusy();}
+    unsigned done() {return g_stepgen.StepsDone();}
+    void halt() {g_stepgen.Stop();GroupDir(Axis::X,false);}
+} hw;
+Thermal::Bench<GroupHardware> bench{hw};
+
+void PrintStatus() {
+    const auto d=ReadDiag();
+    uint16_t n[3]{};
+    for(unsigned i=0;i<3;++i) (void)Iref::Ticks(i,bench.requested,n[i]);
+    const unsigned sec=bench.running?(HAL::USB::NowMs()-bench.runStart)/1000u:0;
+    const unsigned hz=hw.busy()?g_stepgen.ActiveFreqHz():0;
+    CdcPrintf("\r\n%s %s init=%u ACPWR=%u GPIO_OK=%u FAULT_N=%02X Settled=%u"
+              "\r\nXYZ_cmd=%u EH_cmd=0 requested_mA=%u target_mA=%u N=%u/%u/%u"
+              "\r\nC43/C58/C73_est_uV=%u/%u/%u run_s=%u Hz=%u pulses_last_per_axis=%u\r\n> ",
+              profile,Thermal::Name(bench.state),unsigned(g_board.InitStatus().ready),unsigned(hw.external),
+              unsigned(d.valid()),unsigned(d.data&kFaultMask),unsigned(hw.settled()),unsigned(bench.enabled),
+              bench.requested,bench.target,unsigned(n[0]),unsigned(n[1]),unsigned(n[2]),
+              unsigned(Iref::Voltage(0,n[0])),unsigned(Iref::Voltage(1,n[1])),
+              unsigned(Iref::Voltage(2,n[2])),sec,hz,hw.done());
+}
+#else
 struct Hardware {
     bool healthy() {
         return Epoch()==accepted_epoch && g_board.InitStatus().ready && tud_cdc_connected() && !tud_suspended()
@@ -136,10 +196,11 @@ void PrintStatus() {
               unsigned(d.data&kFaultMask),unsigned(hw.settled()),unsigned(bench.enabled),
               unsigned(n),unsigned(uv),unsigned(Iref::NominalMa(uv)),bench.target,hw.done());
 }
+#endif
 void HandleCommand(char* cmd) {
     if(!std::strcmp(cmd,"help")) CdcPrintf("\r\n%s | status | off | !",commands);
     else if(std::strcmp(cmd,"status") && !bench.command(cmd,HAL::USB::NowMs()))
-        CdcWriteStr("\r\nRejected. Check state, timer, GPIO and FAULT.");
+        CdcWriteStr("\r\nRejected. Check profile, state, power, settling and FAULT. Type help.");
     PrintStatus();
 }
 
@@ -168,7 +229,17 @@ void CdcConsoleTask(void* param) {
     // Initialize RepliClay hardware inside a FreeRTOS task so I2C/SPI timeouts & IRQs are live.
     LOG_I(kTag, "%s DD27=3300 mV", profile);
     const auto st = g_board.Init();
+#if XYZ_THERMAL
+    g_stepgen.Init(GroupStep,GroupDir);
+    using DRIVERS::PMIC::Tps65217;
+    HAL::I2C::Master bus(REGS::I2C::AM335x_I2C_0_BASE);
+    Tps65217 pmic(bus,HAL::USB::NowMs);
+    bool busReady=false;
+    unsigned goodPower=0;
+    uint32_t lastPower=HAL::USB::NowMs()-50u;
+#else
     g_stepgen.Init(&RepliClayBoard::SetStepPin, &RepliClayBoard::SetDirPin);
+#endif
 
     LOG_I(kTag,
           "RepliClay init: I2C2=%u PCA9685=%u (%lu Hz) SPI1=%u (%lu Hz) 5x595=%u",
@@ -186,6 +257,18 @@ void CdcConsoleTask(void* param) {
     bool overflow = false;
 
     for (;;) {
+#if XYZ_THERMAL
+        const auto time=HAL::USB::NowMs();
+        if(time-lastPower>=50) {
+            lastPower=time;
+            if(!busReady) busReady=bus.init(HAL::I2C::Speed::Standard)==HAL::I2C::Status::Ok;
+            uint8_t status=0;
+            if(busReady) busReady=pmic.ReadReg(Tps65217::Reg::kStatus,status,10u)==HAL::I2C::Status::Ok;
+            if(!busReady || !(status & 8u)) goodPower=0;
+            else if(goodPower<5) ++goodPower;
+            hw.external=goodPower>=5;
+        }
+#endif
         const bool connected = tud_cdc_connected();
         const auto epoch=Epoch();
         bench.poll(HAL::USB::NowMs());
@@ -196,7 +279,13 @@ void CdcConsoleTask(void* param) {
             tud_cdc_read_flush();
         }
         if(bench.event) {
+#if XYZ_THERMAL
+            LOG_I(kTag,"%s %s %s run_s=%u mA_cmd=%u Hz=%u pulses=%u",profile,bench.event,
+                  Thermal::Name(bench.state),unsigned(bench.running?(HAL::USB::NowMs()-bench.runStart)/1000:0),
+                  bench.requested,hw.busy()?unsigned(g_stepgen.ActiveFreqHz()):0u,hw.done());
+#else
             LOG_I(kTag,"%s %s",profile,bench.event);
+#endif
             if(connected && was_connected) {
                 CdcPrintf("\r\n%s",bench.event);
                 PrintStatus();
@@ -228,7 +317,7 @@ void CdcConsoleTask(void* param) {
                 }
                 if (c == '\r' || c == '\n') {
                     line[line_len] = '\0';
-                    if (overflow) CdcWriteStr("\r\nLine too long\r\n> ");
+                    if (overflow) CdcWriteStr("\r\nInvalid control byte or line too long\r\n> ");
                     else if (line_len && tud_cdc_connected()) HandleCommand(line);
                     overflow = false;
                     line_len = 0;

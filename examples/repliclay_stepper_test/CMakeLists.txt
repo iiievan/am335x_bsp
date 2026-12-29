@@ -1,4 +1,4 @@
-function(add_x8_bench REPLICLAY_TEST_TARGET MOTOR)
+function(add_bench REPLICLAY_TEST_TARGET MOTOR THERMAL)
 
 set(FREERTOS_LOG_RTT 1)
 set(FREERTOS_LOG_UART 1)
@@ -29,6 +29,7 @@ add_am335x_firmware(${REPLICLAY_TEST_TARGET} ELF_ONLY
         "${PROJECT_SOURCE_DIR}/examples/freertos/config"
     COMPILE_DEFINITIONS
         X8_MOTOR=${MOTOR}
+        XYZ_THERMAL=${THERMAL}
         AM335X_FREERTOS=1
         AM335X_FREERTOS_LOG_RTT=${FREERTOS_LOG_RTT}
         AM335X_FREERTOS_LOG_UART=${FREERTOS_LOG_UART}
@@ -48,6 +49,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm
 endif()
 
 endfunction()
-add_x8_bench(am335x_repliclay_stepper_test 0)
-add_x8_bench(am335x_x8_motor 1)
+add_bench(am335x_repliclay_stepper_test 0 0)
+add_bench(am335x_x8_motor 1 0)
+add_bench(am335x_xyz_thermal 0 1)
 add_subdirectory(iref_cal)

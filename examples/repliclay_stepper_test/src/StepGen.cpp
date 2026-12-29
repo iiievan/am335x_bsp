@@ -47,6 +47,15 @@ void StepGen::Init(StepPinFn set_step, DirPinFn set_dir) noexcept {
 }
 
 bool StepGen::Start(Axis axis, int32_t steps, uint32_t step_hz) noexcept {
+    return Begin(axis, steps, step_hz, 0);
+}
+
+bool StepGen::StartStream(uint32_t hz) noexcept {
+    if (hz < 100 || hz > 800) return false;
+    return Begin(Axis::X, 1, 100, hz);
+}
+
+bool StepGen::Begin(Axis axis, int32_t steps, uint32_t step_hz, uint32_t stream) noexcept {
     if (busy_ || set_step_ == nullptr || set_dir_ == nullptr || steps == 0) {
         return false;
     }
@@ -58,6 +67,7 @@ bool StepGen::Start(Axis axis, int32_t steps, uint32_t step_hz) noexcept {
     const uint32_t abs_steps =
         positive ? static_cast<uint32_t>(steps) : static_cast<uint32_t>(-static_cast<int64_t>(steps));
 
+    stream_hz_ = stream;
     active_axis_ = axis;
     steps_remaining_ = abs_steps;
     steps_done_ = 0u;
@@ -110,6 +120,15 @@ void StepGen::OnTimerTick() noexcept {
         step_high_ = false;
         set_step_(active_axis_, false);
         steps_done_ = steps_done_ + 1u;
+        if (stream_hz_) {
+            // Change reload only after a complete pulse. No per-turn restart.
+            if (active_freq_hz_ < stream_hz_) {
+                const auto next = active_freq_hz_ + 2u;
+                active_freq_hz_ = next < stream_hz_ ? next : stream_hz_;
+                HAL::TIMERS::dm_timer_4.reload_set(ComputeReload(active_freq_hz_));
+            }
+            return;
+        }
         const uint32_t rem = steps_remaining_ - 1u;
         steps_remaining_ = rem;
         if (rem == 0u) {

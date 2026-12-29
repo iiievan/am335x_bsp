@@ -7,7 +7,7 @@
 
 namespace REPLICLAY_BENCH {
 
-// Hardware-timed single-axis STEP/DIR pulse generator driven by AM335x DMTimer4 (24 MHz CLK_M_OSC).
+// Hardware-timed single-axis or continuous STEP/DIR pulse generator driven by AM335x DMTimer4 (24 MHz CLK_M_OSC).
 // Generates a clean 50% duty-cycle STEP square wave (2 timer overflows per step) inside TINT4 ISR
 // so pulse timing is independent of FreeRTOS / USB0 CDC jitter.
 class StepGen final {
@@ -27,6 +27,8 @@ class StepGen final {
     // Returns false if busy, invalid frequency, or zero steps.
     [[nodiscard]] bool Start(Axis axis, int32_t steps, uint32_t step_hz) noexcept;
 
+    // Continuous stream. The caller supplies a grouped STEP/DIR callback.
+    [[nodiscard]] bool StartStream(uint32_t target_hz) noexcept;
     // Immediately halts DMTimer4 and drives the active STEP pin LOW.
     void Stop() noexcept;
 
@@ -57,6 +59,8 @@ class StepGen final {
     void OnTimerTick() noexcept;
 
    private:
+    bool Begin(Axis axis, int32_t steps, uint32_t step_hz, uint32_t stream_hz) noexcept;
+    volatile uint32_t stream_hz_ = 0;
     static void IsrThunk(void* param) noexcept;
 
     StepPinFn set_step_ = nullptr;

@@ -67,7 +67,7 @@ void OnProjectLoad (void)
   Project.AddSvdFile("Cortex-A8.svd");
   Project.AddSvdFile ("../../../tools/AM335x.svd");
 
-  File.Open("../../../bench_images/X8_FS/am335x_x8_motor.elf");
+  File.Open("../../../cmake_build_debug/repliclay_stepper_test/am335x_x8_motor.elf");
   SetRtt(0);
 
   Debug.SetConnectMode(CM_DOWNLOAD_RESET);
@@ -183,7 +183,7 @@ void TargetDownload (void)
    }
 
    // Загружаем ELF (он сам разложит секции по нужным адресам, включая 0x80000000)
-   Exec.Download("../../../bench_images/X8_FS/am335x_x8_motor.elf");
+   Exec.Download("../../../cmake_build_debug/repliclay_stepper_test/am335x_x8_motor.elf");
 }
 
 /*********************************************************************

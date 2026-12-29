@@ -12,5 +12,6 @@ run_test tests/i2c/pca9685_test.cpp src/drivers/pwm/Pca9685.cpp
 run_test tests/spi/mcspi_shiftreg_test.cpp src/hal/SPI/SPI.cpp src/drivers/io/ShiftReg595.cpp
 run_test tests/spi/stepgen_test.cpp examples/repliclay_stepper_test/src/StepGen.cpp
 
-run_test bench_tests/x8.cpp
-run_test bench_tests/iref_fit.cpp
+run_test tests/repliclay/x8.cpp
+run_test tests/repliclay/iref_fit.cpp
+run_test tests/repliclay/thermal.cpp
