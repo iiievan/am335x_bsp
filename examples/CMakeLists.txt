@@ -87,6 +87,7 @@ add_subdirectory(common/baremetal_runtime)
 add_subdirectory(bootloader)
 add_subdirectory(freertos)
 add_subdirectory(boobos_blink_uart)
+add_subdirectory(boobos_bench)
 
 add_subdirectory(hdmi_bars)
 add_subdirectory(hdmi_mouse)

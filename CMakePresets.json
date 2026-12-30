@@ -45,6 +45,24 @@
   ],
   "buildPresets": [
     {
+      "name": "boobos-bench-debug",
+      "displayName": "BoobOS benchmark Cortex-A8 (debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_boobos_bench"]
+    },
+    {
+      "name": "boobos-bench-relwithdebinfo",
+      "displayName": "BoobOS benchmark Cortex-A8 (relwithdebinfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_boobos_bench"]
+    },
+    {
+      "name": "boobos-bench-release",
+      "displayName": "BoobOS benchmark Cortex-A8 (release)",
+      "configurePreset": "release",
+      "targets": ["am335x_boobos_bench"]
+    },
+    {
       "name": "boobos-debug",
       "displayName": "BoobOS Cortex-A8 (debug)",
       "configurePreset": "debug",

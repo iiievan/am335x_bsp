@@ -53,6 +53,15 @@ boob_install:
 .global boob_irq
 .type boob_irq,%function
 boob_irq:
+#ifdef BOOBOS_BENCH
+    // Banked IRQ stack. Capture time before the full SYS context save.
+    push {r0,r1}
+    isb
+    mrc p15, 0, r0, c9, c13, 0
+    ldr r1, =bench_irq_entry
+    str r0, [r1]
+    pop {r0,r1}
+#endif
     sub lr, lr, #4
     save_context 1
 .global boob_svc
