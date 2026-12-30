@@ -3,7 +3,7 @@
 MEMORY
 {
     /* DDR память - основная область */
-    DDR (rwx) : ORIGIN = 0x80000000, LENGTH = 0x10000000  /* 256 Mb */
+    DDR (rwx) : ORIGIN = 0x80000000, LENGTH = 0x08000000  /* 128 MiB — matches Board::Bbb::MemMap / HAL::MMU */
 
     /* RTT буфер в отдельной некешируемой области */
     /* Можно разместить в верхней части OCMC RAM или выделить область в DDR */
@@ -182,4 +182,5 @@ SECTIONS
 
     /* Проверка переполнения DDR */
     ASSERT(__end_of_memory <= __DDR_END, "Error: DDR overflow!")
+    ASSERT(__rtt_end <= ORIGIN(RTT_RAM) + LENGTH(RTT_RAM), "Error: RTT_RAM overflow!")
 }

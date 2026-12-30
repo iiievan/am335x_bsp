@@ -6,18 +6,20 @@
 
 #include <cstdint>
 
+#include "hal/boards/bbb_memory_map.hpp"
+
 namespace HAL::MMU {
 constexpr uint32_t PAGE_TABLE_NUM_ENTRY = 4096;
 constexpr uint32_t PAGE_TABLE_ALIGN_SIZE = 16 * 1024;  // 16384 - 16KB alignment
 
-constexpr uint32_t DDR_START_ADDR = 0x80000000;
-constexpr uint32_t DDR_NUM_SECTIONS = 128;  // 128MB
+constexpr uint32_t DDR_START_ADDR = Board::Bbb::MemMap::kDdrPhysBase;
+constexpr uint32_t DDR_NUM_SECTIONS = Board::Bbb::MemMap::kDdrMappedSections;  // 128 MiB
 
-constexpr uint32_t OCMC_START_ADDR = 0x40300000;
-constexpr uint32_t OCMC_NUM_SECTIONS = 1;  // 1MB
+constexpr uint32_t OCMC_START_ADDR = Board::Bbb::MemMap::kOcmcBase;
+constexpr uint32_t OCMC_NUM_SECTIONS = Board::Bbb::MemMap::kOcmcMappedSections;  // 1 MiB
 
-constexpr uint32_t DEV_START_ADDR = 0x44000000;
-constexpr uint32_t DEV_NUM_SECTIONS = 960;  // 960MB
+constexpr uint32_t DEV_START_ADDR = Board::Bbb::MemMap::kDevBase;
+constexpr uint32_t DEV_NUM_SECTIONS = Board::Bbb::MemMap::kDevMappedSections;  // 960 MiB
 
 enum class PageType : uint32_t {
     SECTION = 0xFFF04002,      // 1MB section
