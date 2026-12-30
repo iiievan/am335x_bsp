@@ -28,7 +28,7 @@
 - **Загрузка и отладка через JTAG** — пакет SEGGER **J-Link 8.32** и
   **Ozone 3.38g** по заметкам стенда. [Профили Ozone](examples/OZONE.md).
 - **Подключение к уже запущенной прошивке** — [xPack OpenOCD 0.12.0-7](https://github.com/xpack-dev-tools/openocd-xpack/releases/tag/v0.12.0-7)
-  и `arm-none-eabi-gdb`. [Инструкция по подключению](OPENOCD_GDB.md).
+  и `arm-none-eabi-gdb`. [Инструкция по подключению](docs/OPENOCD_GDB.md).
 
 ## Сначала конфигурация, затем пример
 
@@ -67,7 +67,7 @@
 или `./openocd_attach.sh usb1_device_info` в Git Bash/Linux. Открой ELF
 этого примера в GDB и подключись командой `target remote 127.0.0.1:3333`.
 Для выхода введи `detach`, затем `quit`.
-[Подробная инструкция](OPENOCD_GDB.md).
+[Подробная инструкция](docs/OPENOCD_GDB.md).
 
 Таблица описывает приложения в DDR. Цели `am335x_boot` и
 `am335x_ddr_lab` выполняются из SRAM.
@@ -95,12 +95,12 @@
   [подготовка microSD под Windows и Linux](tools/START_HERE.md) ·
   [упаковка `MLO` и `APP.BIN`](tools/boot_image/pack.py).
 - [Настройка проектов Ozone и RTT](examples/OZONE.md) ·
-  [подключение через OpenOCD и GDB](OPENOCD_GDB.md) ·
+  [подключение через OpenOCD и GDB](docs/OPENOCD_GDB.md) ·
   [общая конфигурация OpenOCD для AM335x](tools/openocd/am335x_attach.cfg).
 - [Логирование в BSP](src/log/README.md) ·
   [логирование загрузчика](examples/bootloader/LOGGING.md) ·
   [логирование FreeRTOS](examples/freertos/LOGGING.md).
-- [Дорожная карта USB](src/hal/USB_ROADMAP.md) ·
+- [Дорожная карта USB](docs/roadmaps/USB_ROADMAP.md) ·
   [сверка USB со StarterWare](src/hal/USB_STARTERWARE_REVIEW.md).
 - [Парсер одного регистра из PDF TRM](tools/scripts/parse_register.py) ·
   [пакетный парсер регистров](tools/scripts/parse_registers_batch.py) ·

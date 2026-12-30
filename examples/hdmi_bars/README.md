@@ -61,7 +61,7 @@ P8.27–P8.46. Этот диапазон свободен в проверенн�
 [Подготовь карту и скопируй MLO и APP.BIN из одной сборки](../../tools/START_HERE.md).
 Для подключения к запущенной прошивке собери RelWithDebInfo и используй ELF
 той же сборки. Запусти `openocd_attach.cmd hdmi_bars` или
-`./openocd_attach.sh hdmi_bars`. [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+`./openocd_attach.sh hdmi_bars`. [Памятка по OpenOCD и GDB](../../docs/OPENOCD_GDB.md).
 
 Для UART0 подключи USB–TTL с уровнями **3,3 В** к J1 BBB.
 Для чтения лога достаточно GND (J1.1) и RX адаптера к TX платы (J1.5).

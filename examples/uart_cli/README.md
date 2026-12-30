@@ -47,7 +47,7 @@ tio -b 115200 -m OCRNL,ODELBS /dev/ttyUSB0
 - **Release / RelWithDebInfo.** [Подготовь карту и скопируй MLO и APP.BIN из одной сборки](../../tools/START_HERE.md).
   Для подключения после запуска с microSD используй ELF из RelWithDebInfo
   и команду `openocd_attach.cmd uart_cli` или `./openocd_attach.sh uart_cli`.
-  [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+  [Памятка по OpenOCD и GDB](../../docs/OPENOCD_GDB.md).
 - **RelWithDebInfo через JTAG.** Открой
   [проект Ozone](ozone/am335x_uart_cli_relwithdebinfo.jdebug) и выбери
   **Download & Reset**.

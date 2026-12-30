@@ -42,7 +42,7 @@ To attach to the core, run `openocd_attach.cmd bootloader` or
 `./openocd_attach.sh bootloader`. Use the bootloader ELF while MLO is still
 executing in SRAM or the application ELF after the jump to DDR.
 Use the argument `ddr_lab` to attach to a running DDR Lab session.
-[OpenOCD and GDB quick reference](../../OPENOCD_GDB.md).
+[OpenOCD and GDB quick reference](../../docs/OPENOCD_GDB.md).
 
 ![BBB connections](./pictures/connections.jpg)
 

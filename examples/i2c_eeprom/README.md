@@ -87,7 +87,7 @@ Fast-mode Plus (1 МГц) и High-speed mode (3,4 МГц) выходят за п
   [проект Ozone](ozone/am335x_i2c_eeprom_relwithdebinfo.jdebug) и выбери
   **Download & Reset**. Для подключения после загрузки с microSD запусти
   `openocd_attach.cmd i2c_eeprom` или `./openocd_attach.sh i2c_eeprom`.
-  [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+  [Памятка по OpenOCD и GDB](../../docs/OPENOCD_GDB.md).
 
 Если используешь другой J-Link, укажи его серийный номер в `Project.SetHostIF`
 нужного проекта Ozone. Для отладки с исходниками собери ELF из своей копии BSP.

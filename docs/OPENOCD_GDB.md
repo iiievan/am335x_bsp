@@ -14,7 +14,7 @@
 - `arm-none-eabi-gdb` из Arm GNU Toolchain и ELF **из той же сборки**, из которой
   взят `APP.BIN` на карте. Собери цель примера в **RelWithDebInfo**.
   Подготовь microSD и скопируй на BOOT `MLO` и `APP.BIN` из одной папки.
-  [Сборка](START_HERE.md) · [Подготовка microSD](tools/START_HERE.md).
+  [Сборка](../README.md) · [Подготовка microSD](../tools/START_HERE.md).
 
 Скрипты берут исполняемый файл по следующим путям. Если xPack распакован
 в другое место, укажи полный путь в переменной `AM335X_OPENOCD`.

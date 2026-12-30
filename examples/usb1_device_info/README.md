@@ -24,7 +24,7 @@
 |---|---|
 | Ozone и J-Link | [Проект Debug](ozone/am335x_usb1_device_info.jdebug) или [RelWithDebInfo](ozone/am335x_usb1_device_info_relwithdebinfo.jdebug), затем **Download & Reset** и **Go** |
 | microSD | Пара `MLO` и `APP.BIN` из `cmake_build_release/usb1_device_info/` или `cmake_build_relwithdebinfo/usb1_device_info/`. [Подготовка карты](../../tools/START_HERE.md) |
-| OpenOCD после загрузки с microSD | `openocd_attach.cmd usb1_device_info` или `./openocd_attach.sh usb1_device_info`. Загрузи символы из ELF той же сборки. Для выхода из GDB введи `detach`, затем `quit`. [Памятка](../../OPENOCD_GDB.md) |
+| OpenOCD после загрузки с microSD | `openocd_attach.cmd usb1_device_info` или `./openocd_attach.sh usb1_device_info`. Загрузи символы из ELF той же сборки. Для выхода из GDB введи `detach`, затем `quit`. [Памятка](../../docs/OPENOCD_GDB.md) |
 
 Для пересборки в VS Code выбери **AM335x Debug**, **AM335x Release**
 или **AM335x RelWithDebInfo**, затем цель `am335x_usb1_device_info`.

@@ -58,7 +58,7 @@ CMake выбирает канал вывода автоматически. На 
   `cmake_build_relwithdebinfo/edma_test/` в корень раздела BOOT. После
   `APP.BIN CRC OK` в UART0 запусти `openocd_attach.cmd edma_test` или
   `./openocd_attach.sh edma_test`. На BBB проверены остановка после прогона
-  и повторный вход в `main` через GDB. [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+  и повторный вход в `main` через GDB. [Памятка по OpenOCD и GDB](../../docs/OPENOCD_GDB.md).
 
 При 115200 бод в режиме 8N1 UART передаёт около 11,5 кБ/с. Приведённый ниже
 прогон занимает по линии около 0,3 с. Время вывода диагностических дампов

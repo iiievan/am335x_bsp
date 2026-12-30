@@ -36,7 +36,7 @@
 [проект Ozone RelWithDebInfo](ozone/am335x_sd_blocks_relwithdebinfo.jdebug).
 Для подключения после загрузки с карты используй
 `openocd_attach.cmd sd_blocks` или `./openocd_attach.sh sd_blocks`.
-[Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+[Памятка по OpenOCD и GDB](../../docs/OPENOCD_GDB.md).
 
 ## Что проверяется
 
