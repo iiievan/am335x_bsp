@@ -4,6 +4,14 @@
 #include "hal/sysTimer.hpp"
 #include "log/log.h"
 
+#if REPLICLAY_DD27_PWM
+namespace DD27 {
+void prepare(HAL::I2C::Master::Clock) noexcept;
+void check(HAL::I2C::Master&, HAL::I2C::Master::Clock) noexcept;
+void block() noexcept;
+}
+#endif
+
 bool init_board() noexcept;
 
 namespace {
@@ -384,8 +392,15 @@ void run_pass(Speed speed, bool fault_demo) noexcept {
         if (speed == Speed::Standard) test_external_al(cape);
 #endif
         print_cape_eeproms(cape);
-    } else
+#if REPLICLAY_DD27_PWM
+        if (speed == Speed::Standard) DD27::check(cape, now_ms);
+#endif
+    } else {
+#if REPLICLAY_DD27_PWM
+        DD27::block();
+#endif
         LOG_E(tag, "I2C2 init: %s", HAL::I2C::status_name(cape_status));
+    }
 
     if (board_ok)
         LOG_I(tag, "Board EEPROM: PASS on %u kHz", speed_khz);
@@ -397,6 +412,9 @@ void run_pass(Speed speed, bool fault_demo) noexcept {
 int main() {
     if (!init_board()) return 1;
 
+#if REPLICLAY_DD27_PWM
+    DD27::prepare(now_ms);
+#endif
     Board::configure_i2c0_pins();
     Board::configure_i2c2_pins();
 

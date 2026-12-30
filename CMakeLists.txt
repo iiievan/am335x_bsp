@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -48,14 +48,16 @@ set(BSP_SOURCES  src/hal/INTC.cpp
                  src/hal/UART.cpp
                  src/hal/I2C/I2C.cpp
                  src/hal/I2C/i2c_interrupt_handlers.cpp
+                 src/hal/SPI/SPI.cpp
                  src/hal/video/Edid.cpp
                  src/hal/video/EdidReport.cpp
                  src/hal/video/Lcdc.cpp
                  src/hal/video/Tda19988.cpp
                  src/drivers/hid/HidMouse.cpp
-            src/drivers/pmic/Tps65217.cpp
-                 src/drivers/touch_sensors/Mpi7002.cpp
                  src/drivers/pmic/Tps65217.cpp
+                 src/drivers/pwm/Pca9685.cpp
+                 src/drivers/io/ShiftReg595.cpp
+                 src/drivers/touch_sensors/Mpi7002.cpp
                  src/hal/USB/UsbSubsystem.cpp
                  src/hal/USB/FifoAllocator.cpp
                  src/hal/USB/Endpoint.cpp
@@ -149,14 +151,14 @@ else()
             PUBLIC
             -mfloat-abi=soft
     )
+endif()
 
-    # Предупреждения относятся только к самой библиотеке.
+    # Предупреждения относятся только к самой библиотеке (для всех режимов float).
     target_compile_options(am335x_bsp
             PRIVATE
             -Wall
             -Wextra
     )
-endif()
 else()
     message(WARNING "Skipping ARM-specific flags for ${CMAKE_C_COMPILER}")
 endif()
@@ -198,6 +200,7 @@ target_compile_definitions(am335x_bsp
         >
 )
 
+include(AddFreeRtos)
 include(AddTinyUsb)
 
 if(AM335X_BSP_BUILD_EXAMPLES)

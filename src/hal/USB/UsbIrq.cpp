@@ -94,7 +94,7 @@ void UsbIrq::DispatchWrapper(PortId port, REGS::USB::AM335x_USB_WRAP_Type& wrap)
     DataSyncBarrier();
 
     auto& slot = s_ports[PortIndex(port)];
-    ++slot.irq_count;
+    slot.irq_count = slot.irq_count + 1u;
     if (slot.callback != nullptr) {
         slot.callback(port, IrqEvents{stat0, stat1}, slot.context);
     }

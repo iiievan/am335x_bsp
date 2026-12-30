@@ -22,8 +22,8 @@ extern "C" {
 #endif
 
 // USB0 (mini-B port on BeagleBone Black) is rhport 0 in Device mode.
-// AM335X_USB0_HS_NEGOTIATION (examples/CMakeLists.txt, default ON) selects HS (480 Mbps) or FS (12 Mbps).
-#if defined(AM335X_USB0_HS_NEGOTIATION) && AM335X_USB0_HS_NEGOTIATION
+// AM335X_USB0_HIGH_SPEED: ON permits HS, OFF forces FS (default).
+#if defined(AM335X_USB0_HIGH_SPEED) && AM335X_USB0_HIGH_SPEED
 #define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_HIGH_SPEED)
 #else
 #define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_FULL_SPEED)

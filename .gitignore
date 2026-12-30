@@ -4,9 +4,10 @@
 /cmake-*
 /cmake_build_*/
 tests/cmake-*
-/cmake_build_*/
 /Debug
 /Release
 /build
 
-
+# Локальные пользовательские настройки CMake и SEGGER Ozone
+CMakeUserPresets.json
+*.jdebug.user

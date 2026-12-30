@@ -13,7 +13,7 @@ endif()
 
 add_am335x_firmware(${HDMI_MOUSE_TINYUSB_TARGET}
     LINKER_SCRIPT
-        "${PROJECT_SOURCE_DIR}/examples/freertos/am335x_freertos.ld"
+        "${AM335X_FREERTOS_LINKER_SCRIPT}"
     SOURCES
         src/main.cpp
         "${PROJECT_SOURCE_DIR}/examples/freertos/src/logging.cpp"
@@ -25,13 +25,13 @@ add_am335x_firmware(${HDMI_MOUSE_TINYUSB_TARGET}
     INCLUDE_DIRECTORIES
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${PROJECT_SOURCE_DIR}/examples/freertos/src"
-        "${PROJECT_SOURCE_DIR}/examples/freertos/config"
+        "${AM335X_FREERTOS_CONFIG_DIR}"
         "${PROJECT_SOURCE_DIR}/examples/hdmi_mouse/src"
     COMPILE_DEFINITIONS
         AM335X_FREERTOS=1
         AM335X_FREERTOS_LOG_RTT=${FREERTOS_LOG_RTT}
         AM335X_FREERTOS_LOG_UART=${FREERTOS_LOG_UART}
-        AM335X_USB1_HS_NEGOTIATION=$<BOOL:${AM335X_USB1_HS_NEGOTIATION}>
+        AM335X_USB1_HIGH_SPEED=$<BOOL:${AM335X_USB1_HIGH_SPEED}>
 )
 
 am335x_use_board_init(${HDMI_MOUSE_TINYUSB_TARGET} FreeRtosInit)

@@ -27,7 +27,7 @@ Build Preset **[Default]**. [Общая инструкция по сборке](
   [проект Ozone RelWithDebInfo](ozone/am335x_freertos_relwithdebinfo.jdebug)
   с **Download & Reset**. После загрузки с microSD подключайся к запущенному
   приложению через `openocd_attach.cmd freertos` или
-  `./openocd_attach.sh freertos`. [Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+  `./openocd_attach.sh freertos`. [Памятка по OpenOCD и GDB](../../docs/OPENOCD_GDB.md).
 
 При другом J-Link обнови серийный номер в `Project.SetHostIF`. Для RTT
 используется канал 0. Для чтения UART0 достаточно USB–TTL **3,3 В**,

@@ -448,7 +448,7 @@ bool Usb1HostPort::ResetAndStartSession() noexcept {
 
     // AINTC keeps USBINT1 masked. Poll raw bus events during startup.
     MUSB_POWER_reg_t power{};
-    power.b.HSENABLE = AM335X_USB1_HS_NEGOTIATION != 0;
+    power.b.HSENABLE = AM335X_USB1_HIGH_SPEED != 0;
     core_.POWER.reg = power.reg;
 
     core_.TARGET0.TXFUNCADDR.reg = 0;

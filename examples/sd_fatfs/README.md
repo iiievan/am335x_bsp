@@ -35,7 +35,7 @@ FatFs R0.16 в `thirdparty/ff16/source/`. Если в этом каталоге 
 [проект Ozone RelWithDebInfo](ozone/am335x_sd_fatfs_relwithdebinfo.jdebug).
 Для подключения после загрузки с карты используй
 `openocd_attach.cmd sd_fatfs` или `./openocd_attach.sh sd_fatfs`.
-[Памятка по OpenOCD и GDB](../../OPENOCD_GDB.md).
+[Памятка по OpenOCD и GDB](../../docs/OPENOCD_GDB.md).
 
 ## Что проверяется
 

@@ -144,6 +144,14 @@ int main() {
 
     auto& wrap0 = g_fake_wrap[0];
     auto& dev0 = g_fake_dev[0];
+#if defined(AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER) && AM335X_USB0_CDC_MSC_REQUIRE_EXTERNAL_POWER
+    assert(dev0.POWER.b.SOFTCONN == 0u);
+    assert(tud_connect());
+    assert(dev0.POWER.b.SOFTCONN == 1u);
+    assert(tud_disconnect());
+    assert(dev0.POWER.b.SOFTCONN == 0u);
+    assert(tud_connect());
+#endif
     assert(dev0.POWER.b.SOFTCONN == 1u);
     assert(dev0.POWER.b.HSENABLE == 1u);
 

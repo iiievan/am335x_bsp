@@ -209,7 +209,7 @@ void UsbHostTask(void* param) {
 
     const tusb_rhport_init_t host_init = {
         TUSB_ROLE_HOST,
-        (AM335X_USB1_HS_NEGOTIATION != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
+        (AM335X_USB1_HIGH_SPEED != 0) ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL,
     };
     if (!tusb_rhport_init(kUsb1Rhport, &host_init)) {
         LOG_E(kTag, "TinyUSB tusb_rhport_init(USB1) failed");

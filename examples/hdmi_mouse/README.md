@@ -108,7 +108,7 @@ cmake --build --preset hdmi-mouse-release
 | Конфигурация | Как запустить |
 |---|---|
 | **Debug** | Открыть [`ozone/am335x_hdmi_mouse.jdebug`](ozone/am335x_hdmi_mouse.jdebug) → **Download & Reset** → **RTT Terminal** (канал 0) → **Go** |
-| **RelWithDebInfo** | Открыть [`ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug`](ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug) → **Download & Reset** → **RTT Terminal** → **Go** *(или записать `MLO` + `APP.BIN` на microSD и подключиться через `openocd_attach.cmd hdmi_mouse`, см. [`OPENOCD_GDB.md`](../../OPENOCD_GDB.md))* |
+| **RelWithDebInfo** | Открыть [`ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug`](ozone/am335x_hdmi_mouse_relwithdebinfo.jdebug) → **Download & Reset** → **RTT Terminal** → **Go** *(или записать `MLO` + `APP.BIN` на microSD и подключиться через `openocd_attach.cmd hdmi_mouse`, см. [`OPENOCD_GDB.md`](../../docs/OPENOCD_GDB.md))* |
 | **Release** | Скопировать `MLO` и `APP.BIN` из `cmake_build_release/hdmi_mouse/` на microSD, открыть UART0 (`115200 8N1`) и подать питание на BBB и HDMI-панель |
 
 ---

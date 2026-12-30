@@ -45,6 +45,12 @@
   ],
   "buildPresets": [
     {
+      "name": "xyz-thermal-debug",
+      "displayName": "RepliClay XYZ thermal (Debug ELF)",
+      "configurePreset": "debug",
+      "targets": ["am335x_xyz_thermal"]
+    },
+    {
       "name": "emmc-probe-debug",
       "displayName": "eMMC Probe (Debug)",
       "configurePreset": "debug",

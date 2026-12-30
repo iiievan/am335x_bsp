@@ -76,7 +76,7 @@ const HAL::BootControl::RomBootInfo& EXAMPLES::GetRomBootInfo() noexcept {
     return g_rom_boot_info;
 }
 
-static void boot_busy_wait_ms(uint32_t ms) noexcept {
+[[maybe_unused]] static void boot_busy_wait_ms(uint32_t ms) noexcept {
 #if defined(__arm__)
     // With I-Cache OFF in MLO at ~500 MHz (TI ROM default MPU PLL), 2-instruction loop ~20 ns/iter.
     while (ms-- > 0u) {

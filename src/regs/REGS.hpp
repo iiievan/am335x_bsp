@@ -20,6 +20,7 @@
 #include "GPIO.hpp"
 #include "EDMA.hpp"
 #include "I2C.hpp"
+#include "MCSPI.hpp"
 #include "LCDC.hpp"
 #include "USB.hpp"
 #include "USB_CPPI.hpp"

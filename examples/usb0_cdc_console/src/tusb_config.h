@@ -22,8 +22,8 @@ extern "C" {
 #endif
 
 // USB0 (mini-B port on BeagleBone Black) is rhport 0 in Device mode.
-// AM335X_USB0_HS_NEGOTIATION (examples/CMakeLists.txt, default ON) selects HS (480 Mbps) or FS (12 Mbps).
-#if defined(AM335X_USB0_HS_NEGOTIATION) && AM335X_USB0_HS_NEGOTIATION
+// AM335X_USB0_HIGH_SPEED: ON permits HS, OFF forces FS (default).
+#if defined(AM335X_USB0_HIGH_SPEED) && AM335X_USB0_HIGH_SPEED
 #define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_HIGH_SPEED)
 #else
 #define CFG_TUSB_RHPORT0_MODE     (OPT_MODE_DEVICE | OPT_MODE_FULL_SPEED)
@@ -36,6 +36,7 @@ extern "C" {
 // Device stack configuration
 #define CFG_TUD_ENABLED           1
 #define CFG_TUD_ENDPOINT0_SIZE    64
+#define CFG_TUD_TASK_QUEUE_SZ     64
 
 // Enabled Device classes: CDC ACM Virtual COM Port
 #define CFG_TUD_CDC               1
@@ -44,8 +45,8 @@ extern "C" {
 #define CFG_TUD_MIDI              0
 #define CFG_TUD_VENDOR            0
 
-#define CFG_TUD_CDC_RX_BUFSIZE    512
-#define CFG_TUD_CDC_TX_BUFSIZE    512
+#define CFG_TUD_CDC_RX_BUFSIZE    1024
+#define CFG_TUD_CDC_TX_BUFSIZE    1024
 #define CFG_TUD_CDC_EP_BUFSIZE    512
 
 #ifdef __cplusplus

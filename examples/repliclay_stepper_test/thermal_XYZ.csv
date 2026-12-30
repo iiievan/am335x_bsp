@@ -1,0 +1,10 @@
+mode,run_s,target_mA,vin_V,input_A,ambient_C,DD10_C,DD15_C,DD19_C,R15_R16_max_C,R21_R22_max_C,R27_R28_max_C,motorX_C,motorY_C,motorZ_C,DD1_C,DD6_C,BBB_back_C,image,notes
+OFF,,0,,,,,,,,,,,,,,,,,
+RUN,0,150,,,,,,,,,,,,,,,,,
+RUN,30,150,,,,,,,,,,,,,,,,,
+RUN,60,150,,,,,,,,,,,,,,,,,
+RUN,180,150,,,,,,,,,,,,,,,,,
+RUN,300,150,,,,,,,,,,,,,,,,,
+RUN,600,150,,,,,,,,,,,,,,,,,
+RUN,900,150,,,,,,,,,,,,,,,,,
+COOL,,0,,,,,,,,,,,,,,,,,

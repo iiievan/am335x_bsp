@@ -51,7 +51,7 @@ constexpr uint32_t MAX_TRANSFER_BLOCKS = 0xFFFFu;  // SD_BLK.NBLK
  *  This layer owns no timer, so the delay is expressed in loop iterations.
  */
 void short_delay() noexcept {
-    for (volatile uint32_t i = 0; i < 2000u; ++i) {
+    for (uint32_t i = 0; i < 2000u; ++i) {
         __asm volatile("nop");
     }
 }

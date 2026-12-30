@@ -63,7 +63,7 @@ void on_pingpong_completion(void* context) noexcept {
     auto* ctx = static_cast<PingPongContext*>(context);
     if (!ctx) return;
 
-    ctx->completed_transfers++;
+    ctx->completed_transfers = ctx->completed_transfers + 1u;
 }
 
 void on_pingpong_error(HAL::EDMA::ErrorType err, void* context) noexcept {

@@ -475,7 +475,7 @@ int main() {
     g_screen_log.Flush(true);
 
     UsbHostPort port(PortId::kUsb1,
-                     AM335X_USB1_HS_NEGOTIATION != 0,
+                     AM335X_USB1_HIGH_SPEED != 0,
                      AM335X_USB1_USE_IRQ != 0);
     unsigned session_number = 0;
     unsigned consecutive_bus_faults = 0;

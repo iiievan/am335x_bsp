@@ -2302,6 +2302,7 @@ namespace REGS
             void  I2C1_pin_mux_setup();
             void  I2C2_pin_mux_setup();
             void  UART0_pin_mux_setup();
+            void  SPI1_repliclay_pin_mux_setup();
         };
 
         constexpr uint32_t AM335x_CONTROL_MODULE_BASE = 0x44E10000; 

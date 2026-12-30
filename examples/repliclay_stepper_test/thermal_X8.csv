@@ -1,0 +1,6 @@
+mode,elapsed_s,target_mA,N,C43_mV,phase_peak_mA,vin_V,input_mA,ambient_C,DD10_C,R15_C,R16_C,motor_C,image,notes
+idle,0,0,0,,,,,,,,,,,
+hold,10,150,65,,,,,,,,,,,
+fwd,2,150,65,,,,,,,,,,,
+turn,5,150,65,,,,,,,,,,,
+cooldown,30,0,0,,,,,,,,,,,

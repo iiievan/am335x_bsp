@@ -226,7 +226,7 @@ uint32_t le32(const BYTE* p) noexcept {
     char path[96];
     FRESULT fr = FR_EXIST;
     for (unsigned int sequence = 0u; sequence < 1000u; ++sequence) {
-        snprintf(path, sizeof(path), u8"%u:/AM335X_FatFs_тест_%03u.txt", volume, sequence);
+        snprintf(path, sizeof(path), "%u:/AM335X_FatFs_тест_%03u.txt", volume, sequence);
         fr = f_open(&g_file, path, FA_WRITE | FA_CREATE_NEW);
         if (fr != FR_EXIST) break;
     }
