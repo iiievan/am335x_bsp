@@ -20,7 +20,7 @@ endif()
 
 add_am335x_firmware(${USB0_MSC_TARGET}
     LINKER_SCRIPT
-        "${PROJECT_SOURCE_DIR}/examples/freertos/am335x_freertos.ld"
+        "${AM335X_FREERTOS_LINKER_SCRIPT}"
     SOURCES
         src/main.cpp
         src/MscTrace.cpp
@@ -32,7 +32,7 @@ add_am335x_firmware(${USB0_MSC_TARGET}
     INCLUDE_DIRECTORIES
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${PROJECT_SOURCE_DIR}/examples/freertos/src"
-        "${PROJECT_SOURCE_DIR}/examples/freertos/config"
+        "${AM335X_FREERTOS_CONFIG_DIR}"
     COMPILE_DEFINITIONS
         AM335X_FREERTOS=1
         AM335X_FREERTOS_LOG_RTT=${FREERTOS_LOG_RTT}

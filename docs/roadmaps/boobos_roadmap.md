@@ -21,9 +21,9 @@
 
 ---
 
-## Этап 0. Уборка репозитория `am335x_bsp` и подготовка фундамента — **План (приоритет #1)**
+## Этап 0. Уборка репозитория `am335x_bsp` и подготовка фундамента — **Готово**
 
-* [ ] **Очистка репозитория от лишних и пользовательских файлов (~10+ МБ):**
+* [x] **Очистка репозитория от лишних и пользовательских файлов (~10+ МБ):**
   * Удалить `thirdparty/tinyusb-0.21.0.zip` (4,5 МБ — уже распакован в `thirdparty/tinyusb/`).
   * Удалить `thirdparty/ff16/documents/` (`mkfs.xlsx`, `mkfatimg.zip` — >2,2 МБ, оставить `source/` и `LICENSE.txt`).
   * Сжать `examples/uart_dma/pictures/USB_TTL.jpg` (3,7 МБ → <200 КБ).
@@ -31,10 +31,10 @@
   * Вынести `CMakeUserPresets.json` и все 29 файлов `examples/*/ozone/*.jdebug.user` в `.gitignore` (`git rm --cached`).
   * Убрать вложенные `examples/bootloader/.gitmodules`, `.gitignore` и `examples/freertos/.gitmodules`, `.gitignore`.
   * Вынести непрофильные файлы (`Bridge.svg`, `bridge.cir`, `GARLAND_RU.md`) из `examples/usb0_cdc_console/`.
-* [ ] **Исправление `CMakeLists.txt` и структуры документации:**
+* [x] **Исправление `CMakeLists.txt` и структуры документации:**
   * Вынести `-Wall -Wextra` из ветки `else()` блока `if(BSP_USE_HARD_FLOAT)` в корневом `CMakeLists.txt` (сейчас при `BSP_USE_HARD_FLOAT=ON` библиотека собирается без предупреждений).
   * Собрать документацию и дорожные карты в `docs/` (`docs/roadmaps/USB_ROADMAP.md`, `docs/roadmaps/BOOBOS_ROADMAP.md`, `docs/debug/OPENOCD_GDB.md`, `docs/debug/OZONE.md`).
-* [ ] **Выделение слоя ОС в CMake:**
+* [x] **Выделение слоя ОС в CMake:**
   * Вынести FreeRTOS-порт из `examples/freertos/port/` в общий модуль (`src/os/freertos/` + `cmake/AddFreeRtos.cmake`), чтобы приложения не дублировали порт и могли переключаться между FreeRTOS и BoobOS.
 
 ---
@@ -135,8 +135,8 @@
 
 | Этап | Модуль | Слой / Компоненты | Ключевой результат | Статус |
 | :--- | :--- | :--- | :--- | :--- |
-| **0** | Уборка репозитория | `CMakeLists.txt`, `docs/`, `src/os/` | Удалён мусор (>10 МБ), фикс `-Wall -Wextra`, общий слой ОС | **Следующий шаг** |
-| **1** | Микроядро BoobOS v0.1 | `src/kernel/`, `arch/arm_v7a/` | `Thread`, `Dispatcher` (`CLZ`), `SoulPool`, `SVC`/`IRQ` свитч | План |
+| **0** | Уборка репозитория | `CMakeLists.txt`, `docs/`, `src/os/` | Удалён мусор (>10 МБ), фикс `-Wall -Wextra`, общий слой ОС | **Готово** |
+| **1** | Микроядро BoobOS v0.1 | `src/kernel/`, `arch/arm_v7a/` | `Thread`, `Dispatcher` (`CLZ`), `SoulPool`, `SVC`/`IRQ` свитч | **Следующий шаг** |
 | **2** | QNX IPC и прерывания | `Channel`, `Pulse`, `IntrEvent`, `Timer` | `MsgSend/Recv/Reply` с PI, тонкий ISR→Pulse, `osal_boobos` для TinyUSB | План |
 | **3** | Ethernet + TCP/IP | `CPSW`, `MDIO`, `LAN8710A`, `lwIP` | Живой `eth0` (100Mbit, CPDMA), DHCP, `ping`, TCP-сокеты | План |
 | **4** | VFS + POSIX | `src/vfs/`, `src/posix/`, `newlib`, `pty` | `open/read/write/poll`, `pthreads`, BSD-сокеты, `FatFs` через VFS | План |

@@ -151,14 +151,14 @@ else()
             PUBLIC
             -mfloat-abi=soft
     )
+endif()
 
-    # Предупреждения относятся только к самой библиотеке.
+    # Предупреждения относятся только к самой библиотеке (для всех режимов float).
     target_compile_options(am335x_bsp
             PRIVATE
             -Wall
             -Wextra
     )
-endif()
 else()
     message(WARNING "Skipping ARM-specific flags for ${CMAKE_C_COMPILER}")
 endif()
@@ -200,6 +200,7 @@ target_compile_definitions(am335x_bsp
         >
 )
 
+include(AddFreeRtos)
 include(AddTinyUsb)
 
 if(AM335X_BSP_BUILD_EXAMPLES)

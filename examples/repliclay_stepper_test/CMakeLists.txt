@@ -13,7 +13,7 @@ endif()
 
 add_am335x_firmware(${REPLICLAY_TEST_TARGET} ELF_ONLY
     LINKER_SCRIPT
-        "${PROJECT_SOURCE_DIR}/examples/freertos/am335x_freertos.ld"
+        "${AM335X_FREERTOS_LINKER_SCRIPT}"
     SOURCES
         src/main.cpp
         src/RepliClayBoard.cpp
@@ -26,7 +26,7 @@ add_am335x_firmware(${REPLICLAY_TEST_TARGET} ELF_ONLY
     INCLUDE_DIRECTORIES
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${PROJECT_SOURCE_DIR}/examples/freertos/src"
-        "${PROJECT_SOURCE_DIR}/examples/freertos/config"
+        "${AM335X_FREERTOS_CONFIG_DIR}"
     COMPILE_DEFINITIONS
         X8_MOTOR=${MOTOR}
         XYZ_THERMAL=${THERMAL}
