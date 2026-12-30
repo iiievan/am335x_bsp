@@ -45,6 +45,24 @@
   ],
   "buildPresets": [
     {
+      "name": "boobos-debug",
+      "displayName": "BoobOS Cortex-A8 (debug)",
+      "configurePreset": "debug",
+      "targets": ["am335x_boobos_blink_uart"]
+    },
+    {
+      "name": "boobos-relwithdebinfo",
+      "displayName": "BoobOS Cortex-A8 (relwithdebinfo)",
+      "configurePreset": "relwithdebinfo",
+      "targets": ["am335x_boobos_blink_uart"]
+    },
+    {
+      "name": "boobos-release",
+      "displayName": "BoobOS Cortex-A8 (release)",
+      "configurePreset": "release",
+      "targets": ["am335x_boobos_blink_uart"]
+    },
+    {
       "name": "xyz-thermal-debug",
       "displayName": "RepliClay XYZ thermal (Debug ELF)",
       "configurePreset": "debug",
