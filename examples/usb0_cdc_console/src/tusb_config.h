@@ -36,6 +36,7 @@ extern "C" {
 // Device stack configuration
 #define CFG_TUD_ENABLED           1
 #define CFG_TUD_ENDPOINT0_SIZE    64
+#define CFG_TUD_TASK_QUEUE_SZ     64
 
 // Enabled Device classes: CDC ACM Virtual COM Port
 #define CFG_TUD_CDC               1
@@ -44,8 +45,8 @@ extern "C" {
 #define CFG_TUD_MIDI              0
 #define CFG_TUD_VENDOR            0
 
-#define CFG_TUD_CDC_RX_BUFSIZE    512
-#define CFG_TUD_CDC_TX_BUFSIZE    512
+#define CFG_TUD_CDC_RX_BUFSIZE    1024
+#define CFG_TUD_CDC_TX_BUFSIZE    1024
 #define CFG_TUD_CDC_EP_BUFSIZE    512
 
 #ifdef __cplusplus

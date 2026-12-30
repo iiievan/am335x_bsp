@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="820" viewBox="0 0 1200 820"><rect width="1200" height="820" fill="white"/>
+<text x="600" y="43" text-anchor="middle" font-family="DejaVu Sans" font-size="30" fill="#173451">BBB Rev C   /   Двухпроводная гирлянда   /   5 В</text>
+<text x="600" y="80" text-anchor="middle" font-family="DejaVu Sans" font-size="21" fill="#b53621">P9.7   SYS_5V</text>
+<path d="M175 100H1025" fill="none" stroke="#b53621" stroke-width="3"/>
+<path d="M175 695H1025" fill="none" stroke="#173451" stroke-width="3"/>
+<text x="600" y="725" text-anchor="middle" font-family="DejaVu Sans" font-size="20" fill="#173451">P9.1   GND</text>
+<path d="M375 100V175 M175 100V235" fill="none" stroke="#b53621" stroke-width="3"/>
+<circle cx="375" cy="100" r="5" fill="#b53621"/>
+<circle cx="175" cy="100" r="5" fill="#b53621"/>
+<rect x="161.0" y="131.0" width="28" height="66" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="103" y="170" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">R3  100 Ω</text>
+<path d="M375 235H55" fill="none" stroke="#00756f" stroke-width="3"/>
+<circle cx="175" cy="235" r="5" fill="#00756f"/>
+<rect x="83.0" y="223.0" width="68" height="24" fill="white" stroke="#00756f" stroke-width="2.5"/>
+<text x="117" y="213" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">R5  270 Ω</text>
+<text x="43" y="243" text-anchor="middle" font-family="DejaVu Sans" font-size="25" fill="#00756f">R</text>
+<rect x="289.0" y="175.0" width="172" height="120" fill="#f0f6fb" stroke="#173451" stroke-width="2.5"/>
+<text x="375" y="196" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">E</text>
+<text x="375" y="230" text-anchor="middle" font-family="DejaVu Sans" font-size="18" fill="#173451">Q3   PNP</text>
+<text x="375" y="253" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">BC327</text>
+<text x="303" y="241" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">B</text>
+<text x="375" y="289" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">C</text>
+<path d="M375 295V510" fill="none" stroke="#173451" stroke-width="3"/>
+<rect x="361.0" y="318.0" width="28" height="68" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="458" y="358" text-anchor="middle" font-family="DejaVu Sans" font-size="18" fill="#173451">R1  12 Ω</text>
+<circle cx="375" cy="440" r="5" fill="#00756f"/>
+<text x="350" y="448" text-anchor="middle" font-family="DejaVu Sans" font-size="25" fill="#00756f">L</text>
+<rect x="289.0" y="510.0" width="172" height="120" fill="#f0f6fb" stroke="#173451" stroke-width="2.5"/>
+<text x="375" y="531" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">D</text>
+<text x="375" y="566" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">Q1   NMOS</text>
+<text x="375" y="591" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">AO3400A</text>
+<text x="303" y="576" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">G</text>
+<text x="375" y="624" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">S</text>
+<path d="M375 630V695 M289 570H101 M221 570V695" fill="none" stroke="#173451" stroke-width="3"/>
+<circle cx="221" cy="570" r="5" fill="#173451"/>
+<circle cx="221" cy="695" r="5" fill="#173451"/>
+<circle cx="375" cy="695" r="5" fill="#173451"/>
+<rect x="208.0" y="602.0" width="26" height="60" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="151" y="639" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">10 kΩ</text>
+<rect x="126.0" y="557.0" width="70" height="26" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="161" y="543" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">680 Ω</text>
+<text x="69" y="576" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">P9.14</text>
+<path d="M825 100V175 M1025 100V235" fill="none" stroke="#b53621" stroke-width="3"/>
+<circle cx="825" cy="100" r="5" fill="#b53621"/>
+<circle cx="1025" cy="100" r="5" fill="#b53621"/>
+<rect x="1011.0" y="131.0" width="28" height="66" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="1097" y="170" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">R4  100 Ω</text>
+<path d="M825 235H1145" fill="none" stroke="#00756f" stroke-width="3"/>
+<circle cx="1025" cy="235" r="5" fill="#00756f"/>
+<rect x="1049.0" y="223.0" width="68" height="24" fill="white" stroke="#00756f" stroke-width="2.5"/>
+<text x="1083" y="213" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">R6  270 Ω</text>
+<text x="1157" y="243" text-anchor="middle" font-family="DejaVu Sans" font-size="25" fill="#00756f">L</text>
+<rect x="739.0" y="175.0" width="172" height="120" fill="#f0f6fb" stroke="#173451" stroke-width="2.5"/>
+<text x="825" y="196" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">E</text>
+<text x="825" y="230" text-anchor="middle" font-family="DejaVu Sans" font-size="18" fill="#173451">Q4   PNP</text>
+<text x="825" y="253" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">BC327</text>
+<text x="897" y="241" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">B</text>
+<text x="825" y="289" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">C</text>
+<path d="M825 295V510" fill="none" stroke="#173451" stroke-width="3"/>
+<rect x="811.0" y="318.0" width="28" height="68" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="742" y="358" text-anchor="middle" font-family="DejaVu Sans" font-size="18" fill="#173451">R2  12 Ω</text>
+<circle cx="825" cy="440" r="5" fill="#00756f"/>
+<text x="850" y="448" text-anchor="middle" font-family="DejaVu Sans" font-size="25" fill="#00756f">R</text>
+<rect x="739.0" y="510.0" width="172" height="120" fill="#f0f6fb" stroke="#173451" stroke-width="2.5"/>
+<text x="825" y="531" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">D</text>
+<text x="825" y="566" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">Q2   NMOS</text>
+<text x="825" y="591" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">AO3400A</text>
+<text x="897" y="576" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">G</text>
+<text x="825" y="624" text-anchor="middle" font-family="DejaVu Sans" font-size="16" fill="#173451">S</text>
+<path d="M825 630V695 M911 570H1099 M979 570V695" fill="none" stroke="#173451" stroke-width="3"/>
+<circle cx="979" cy="570" r="5" fill="#173451"/>
+<circle cx="979" cy="695" r="5" fill="#173451"/>
+<circle cx="825" cy="695" r="5" fill="#173451"/>
+<rect x="966.0" y="602.0" width="26" height="60" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="1049" y="639" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">10 kΩ</text>
+<rect x="1004.0" y="557.0" width="70" height="26" fill="white" stroke="#173451" stroke-width="2.5"/>
+<text x="1039" y="543" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">680 Ω</text>
+<text x="1131" y="576" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">P9.16</text>
+<path d="M375 440H825" fill="none" stroke="#00756f" stroke-width="3"/>
+<rect x="474.0" y="406.0" width="252" height="68" fill="#e6f8f3" stroke="#00756f" stroke-width="2.5"/>
+<text x="600" y="447" text-anchor="middle" font-family="DejaVu Sans" font-size="23" fill="#00756f">Гирлянда</text>
+<text x="600" y="770" text-anchor="middle" font-family="DejaVu Sans" font-size="19" fill="#00756f">Одинаковые метки L и R соединить проводами. R5 идёт к R, R6 идёт к L.</text>
+<text x="600" y="799" text-anchor="middle" font-family="DejaVu Sans" font-size="17" fill="#173451">R1 и R2 по 0,5 Вт. Между шинами питания у моста поставить 100 нФ и 10 мкФ.</text>
+</svg>

@@ -219,6 +219,9 @@ uint32_t PreSchedulerNowMs() noexcept {
     return static_cast<uint32_t>(total_cycles / cycles_per_ms);
 }
 
+#if defined(AM335X_CDC_GARLAND)
+bool garlandPowerReady = false;
+#endif
 void ConfigureBeagleBonePmic() noexcept {
     using DRIVERS::PMIC::Tps65217;
 
@@ -236,11 +239,18 @@ void ConfigureBeagleBonePmic() noexcept {
     Tps65217 pmic(i2c0, PreSchedulerNowMs);
     Tps65217::Config cfg{};
     cfg.vdd_mpu_code = Tps65217::kVddMpu1325mV;
+#if defined(AM335X_CDC_GARLAND)
+    cfg.usb_limit = Tps65217::UsbCurrentLimit::k500mA;
+#else
     cfg.usb_limit = Tps65217::UsbCurrentLimit::k1800mA;
+#endif
     cfg.disable_charger = true;
     const auto rep = pmic.ConfigureBeagleBoneBlack(cfg);
     HAL::INTC::master_IRQ_disable();
 
+#if defined(AM335X_CDC_GARLAND)
+    garlandPowerReady = rep.ok && (rep.ppath_after & 3u) == 1u;
+#endif
     if (rep.ok) {
         LOG_I(TAG,
               "PMIC TPS65217 (id=%02X): STATUS=%02X PPATH=%02X->%02X(IUSB=%umA) "
@@ -281,7 +291,7 @@ bool EXAMPLES::InitFreeRtosBoard() {
     init_memory();
 
     // Bring up CORE/PER/interface clocks first (48 MHz for UART0 & I2C0, PER SD_DIV=4)
-    // so PMIC can raise VDD_MPU to 1.325 V and IUSB to 1800 mA before locking MPU at 1 GHz.
+    // so PMIC can raise VDD_MPU to 1.325 V and set the target USB limit before locking MPU at 1 GHz.
     InitDdrPeripheralClocks();
 
     HAL::INTC::init();  // Initializing the ARM Interrupt Controller.
@@ -297,6 +307,12 @@ bool EXAMPLES::InitFreeRtosBoard() {
           unsigned(AM335X_FREERTOS_LOG_UART));
 
     ConfigureBeagleBonePmic();
+#if defined(AM335X_CDC_GARLAND)
+    if (!garlandPowerReady) {
+        LOG_E(TAG, "PMIC setup or IUSB=500 mA readback failed, stopping before MPU PLL");
+        return false;
+    }
+#endif
     InitMpuPll();
 
     return true;
