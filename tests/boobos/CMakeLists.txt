@@ -11,6 +11,8 @@ get_filename_component(BSP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 
 add_library(boobos_kernel_host STATIC
     "${BSP_ROOT}/src/kernel/Dispatcher.cpp"
+    "${BSP_ROOT}/src/kernel/Clock.cpp"
+    "${BSP_ROOT}/src/kernel/Ipc.cpp"
 )
 target_include_directories(boobos_kernel_host PUBLIC "${BSP_ROOT}/src")
 
@@ -31,3 +33,5 @@ add_boobos_test(test_lists test_lists.cpp)
 add_boobos_test(test_dispatcher test_dispatcher.cpp)
 add_boobos_test(test_regressions test_regressions.cpp)
 add_boobos_test(test_dispatcher_reference test_dispatcher_reference.cpp)
+add_boobos_test(test_clock test_clock.cpp)
+add_boobos_test(test_ipc test_ipc.cpp)

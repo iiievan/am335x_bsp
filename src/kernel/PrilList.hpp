@@ -22,6 +22,7 @@ struct PrilNode {
     PrilNode& operator=(const PrilNode&) = delete;
 
     PrilList* owner = nullptr;
+    void* item = nullptr;
     PrilNode* next = nullptr;
     PrilNode** prev = nullptr;
     PrilType type = PrilType::Thread;
@@ -42,9 +43,10 @@ public:
     PrilNode* front() const noexcept { return head_; }
 
     // Insert in descending priority order; FIFO among equal priorities.
-    Status insert(PrilNode& node) noexcept {
+    Status insert(PrilNode& node, void* item = nullptr) noexcept {
         if (node.is_linked()) return Status::Busy;
         node.owner = this;
+        if (item != nullptr) node.item = item;
         PrilNode** link = &head_;
         while (*link != nullptr && (*link)->priority >= node.priority) {
             link = &((*link)->next);

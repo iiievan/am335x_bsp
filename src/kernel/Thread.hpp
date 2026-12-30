@@ -38,6 +38,7 @@ struct Thread {
     uint8_t base_priority = 0u;
     uint8_t effective_priority = 0u;
     ThreadState state = ThreadState::Dead;
+    uint8_t mutex_boost_priority = 0u;
     uint8_t flags = 0u;
 
     // Separate intrusive links: one primary state + dedicated links for ready,
