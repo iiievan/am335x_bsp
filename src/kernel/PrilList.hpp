@@ -2,7 +2,11 @@
 
 #include <cstdint>
 
+#include "kernel/Status.hpp"
+
 namespace BoobOS {
+
+class PrilList;
 
 enum class PrilType : uint8_t {
     Thread = 1,
@@ -13,6 +17,11 @@ enum class PrilType : uint8_t {
 // Standard-layout priority-list node inspired by QNX Neutrino PRIL_ENTRY_FIELDS.
 // Highest `priority` is kept at the head; equal priorities preserve FIFO order.
 struct PrilNode {
+    PrilNode() noexcept = default;
+    PrilNode(const PrilNode&) = delete;
+    PrilNode& operator=(const PrilNode&) = delete;
+
+    PrilList* owner = nullptr;
     PrilNode* next = nullptr;
     PrilNode** prev = nullptr;
     PrilType type = PrilType::Thread;
@@ -33,7 +42,9 @@ public:
     PrilNode* front() const noexcept { return head_; }
 
     // Insert in descending priority order; FIFO among equal priorities.
-    void insert(PrilNode& node) noexcept {
+    Status insert(PrilNode& node) noexcept {
+        if (node.is_linked()) return Status::Busy;
+        node.owner = this;
         PrilNode** link = &head_;
         while (*link != nullptr && (*link)->priority >= node.priority) {
             link = &((*link)->next);
@@ -45,6 +56,7 @@ public:
         }
         *link = &node;
         ++count_;
+        return Status::Ok;
     }
 
     PrilNode* pop_front() noexcept {
@@ -56,17 +68,17 @@ public:
         return node;
     }
 
-    void remove(PrilNode& node) noexcept {
-        if (!node.is_linked()) {
-            return;
-        }
+    Status remove(PrilNode& node) noexcept {
+        if (node.owner != this) return Status::NotFound;
         if (node.next != nullptr) {
             node.next->prev = node.prev;
         }
         *node.prev = node.next;
         node.next = nullptr;
         node.prev = nullptr;
+        node.owner = nullptr;
         --count_;
+        return Status::Ok;
     }
 
     bool verify_invariants() const noexcept {
@@ -79,7 +91,7 @@ public:
         uint32_t seen = 0u;
         PrilNode* cur = head_;
         while (cur != nullptr) {
-            if (++seen > count_) {
+            if (cur->owner != this || ++seen > count_) {
                 return false;
             }
             if (cur->next != nullptr) {

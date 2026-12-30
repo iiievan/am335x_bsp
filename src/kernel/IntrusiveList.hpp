@@ -2,18 +2,33 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
+
+#include "kernel/Status.hpp"
 
 namespace BoobOS {
 
+class RawIntrusiveList;
+
 // Intrusive list node using the QNX LINK3 prev** trick:
 // `prev` points to the `next` field of the predecessor (or to `head_` of the list),
-// allowing branchless O(1) removal from head, middle, or tail.
+// allowing O(1) removal from head, middle, or tail.
 struct LinkNode {
+    LinkNode() noexcept = default;
+    LinkNode(const LinkNode&) = delete;
+    LinkNode& operator=(const LinkNode&) = delete;
+
     LinkNode* next = nullptr;
     LinkNode** prev = nullptr;
 
+    RawIntrusiveList* owner = nullptr;
+    void* item = nullptr;  // Set by the typed wrapper. No container-of arithmetic.
+
     constexpr bool is_linked() const noexcept { return prev != nullptr; }
 };
+
+// Tail removal relies only on pointer interconvertibility with the first member.
+static_assert(std::is_standard_layout_v<LinkNode> && offsetof(LinkNode, next) == 0);
 
 class RawIntrusiveList {
 public:
@@ -27,7 +42,12 @@ public:
     LinkNode* front() const noexcept { return head_; }
     LinkNode* back() const noexcept { return tail_; }
 
-    void push_front(LinkNode& node) noexcept {
+    bool contains(const LinkNode& node) const noexcept { return node.owner == this; }
+
+    Status push_front(LinkNode& node, void* item = nullptr) noexcept {
+        if (node.is_linked()) return Status::Busy;
+        node.owner = this;
+        node.item = item;
         node.next = head_;
         node.prev = &head_;
         if (head_ != nullptr) {
@@ -37,9 +57,13 @@ public:
         }
         head_ = &node;
         ++count_;
+        return Status::Ok;
     }
 
-    void push_back(LinkNode& node) noexcept {
+    Status push_back(LinkNode& node, void* item = nullptr) noexcept {
+        if (node.is_linked()) return Status::Busy;
+        node.owner = this;
+        node.item = item;
         node.next = nullptr;
         if (tail_ != nullptr) {
             node.prev = &tail_->next;
@@ -50,6 +74,7 @@ public:
         }
         tail_ = &node;
         ++count_;
+        return Status::Ok;
     }
 
     LinkNode* pop_front() noexcept {
@@ -61,10 +86,8 @@ public:
         return node;
     }
 
-    void remove(LinkNode& node) noexcept {
-        if (!node.is_linked()) {
-            return;
-        }
+    Status remove(LinkNode& node) noexcept {
+        if (!contains(node)) return Status::NotFound;
         if (node.next != nullptr) {
             node.next->prev = node.prev;
         } else {
@@ -79,7 +102,10 @@ public:
         *node.prev = node.next;
         node.next = nullptr;
         node.prev = nullptr;
+        node.owner = nullptr;
+        node.item = nullptr;
         --count_;
+        return Status::Ok;
     }
 
     bool verify_invariants() const noexcept {
@@ -93,7 +119,7 @@ public:
         LinkNode* cur = head_;
         LinkNode* last = nullptr;
         while (cur != nullptr) {
-            if (++seen > count_) {
+            if (!contains(*cur) || ++seen > count_) {
                 return false;  // cycle or count mismatch
             }
             if (cur->next != nullptr && cur->next->prev != &cur->next) {
@@ -120,12 +146,24 @@ public:
     T* front() const noexcept { return from_node(raw_.front()); }
     T* back() const noexcept { return from_node(raw_.back()); }
 
-    void push_front(T& item) noexcept { raw_.push_front(item.*Member); }
-    void push_back(T& item) noexcept { raw_.push_back(item.*Member); }
-    T* pop_front() noexcept { return from_node(raw_.pop_front()); }
-    void remove(T& item) noexcept { raw_.remove(item.*Member); }
+    bool contains(const T& item) const noexcept { return raw_.contains(item.*Member); }
+    Status push_front(T& item) noexcept { return raw_.push_front(item.*Member, &item); }
+    Status push_back(T& item) noexcept { return raw_.push_back(item.*Member, &item); }
+    T* pop_front() noexcept {
+        T* item = front();
+        raw_.pop_front();
+        return item;
+    }
+    Status remove(T& item) noexcept { return raw_.remove(item.*Member); }
 
-    bool verify_invariants() const noexcept { return raw_.verify_invariants(); }
+    bool verify_invariants() const noexcept {
+        if (!raw_.verify_invariants()) return false;
+        for (auto* node = raw_.front(); node; node = node->next) {
+            auto* item = from_node(node);
+            if (!item || &(item->*Member) != node) return false;
+        }
+        return true;
+    }
 
     static T* next_of(T* item) noexcept {
         if (item == nullptr) return nullptr;
@@ -133,17 +171,8 @@ public:
     }
 
 private:
-    static std::size_t member_offset() noexcept {
-        const T* null_obj = nullptr;
-        return reinterpret_cast<std::size_t>(&(null_obj->*Member));
-    }
-
     static T* from_node(LinkNode* node) noexcept {
-        if (node == nullptr) {
-            return nullptr;
-        }
-        auto* raw_bytes = reinterpret_cast<std::byte*>(node) - member_offset();
-        return reinterpret_cast<T*>(raw_bytes);
+        return node ? static_cast<T*>(node->item) : nullptr;
     }
 
     RawIntrusiveList raw_{};

@@ -21,18 +21,20 @@ public:
     Dispatcher(const Dispatcher&) = delete;
     Dispatcher& operator=(const Dispatcher&) = delete;
 
+    // Non-owning. Reset before registered TCBs or their queues go out of scope.
+    // Only valid while scheduling and IRQ delivery are stopped.
     void reset() noexcept;
 
     // Register a Dead thread as Ready at `priority` and enqueue it at the tail
     // of that priority's FIFO queue.
-    Status add_thread(Thread& thread, uint8_t priority) noexcept;
+    [[nodiscard]] Status add_thread(Thread& thread, uint8_t priority) noexcept;
 
     // Start scheduling by picking the highest-priority Ready thread as Running.
     Thread* start() noexcept;
 
-    // Move a blocked (or newly ready) thread into its ready queue (tail).
+    // Detach a registered blocked thread from wait/timer queues, then enqueue it.
     // Marks `need_resched_` if `thread.effective_priority > current_->effective_priority`.
-    Status make_ready(Thread& thread) noexcept;
+    [[nodiscard]] Status make_ready(Thread& thread) noexcept;
 
     // Voluntary yield: moves `current_` to the tail of its priority queue and
     // dispatches the head of the highest non-empty ready queue.
@@ -52,9 +54,9 @@ public:
     Thread* exit_current() noexcept;
 
     // Change a thread's effective priority (base or inherited).
-    // Relocates the thread if it is currently Ready; sets `need_resched_` if a
+    // Reorders a linked wait node or ready queue and sets `need_resched_` if a
     // higher-priority thread is now ready than `current_`.
-    Status set_effective_priority(Thread& thread, uint8_t new_priority) noexcept;
+    [[nodiscard]] Status set_effective_priority(Thread& thread, uint8_t new_priority) noexcept;
 
     // Returns the highest priority level [0..63] with at least one Ready thread,
     // or -1 if all ready queues are empty.
@@ -62,7 +64,7 @@ public:
 
     Thread* current() const noexcept { return current_; }
     bool need_resched() const noexcept { return need_resched_; }
-    void clear_need_resched() noexcept { need_resched_ = false; }
+    uint32_t registered_count() const noexcept { return registry_.size(); }
     uint32_t ready_count() const noexcept { return ready_count_; }
     uint32_t ready_count_at(uint8_t prio) const noexcept {
         return (prio < kNumPriorities) ? queues_[prio].size() : 0u;
@@ -82,6 +84,7 @@ private:
     Thread* dispatch_highest() noexcept;
     void update_resched_flag() noexcept;
 
+    IntrusiveList<Thread, &Thread::registry_link> registry_{};
     std::array<ReadyQueue, kNumPriorities> queues_{};
     uint32_t ready_lo_ = 0u;  // priorities 0..31
     uint32_t ready_hi_ = 0u;  // priorities 32..63

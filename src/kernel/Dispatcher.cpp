@@ -2,11 +2,25 @@
 
 namespace BoobOS {
 
+namespace {
+bool is_blocked(ThreadState state) noexcept {
+    return state >= ThreadState::BlockedSleep && state <= ThreadState::BlockedCond;
+}
+
+// A thread may wait for IPC and a deadline at the same time.
+void detach_wait(Thread& thread) noexcept {
+    if (auto* q = thread.wait_link.owner) q->remove(thread.wait_link);
+    if (auto* q = thread.timer_link.owner) q->remove(thread.timer_link);
+    thread.blocked_on = nullptr;
+    thread.deadline_us = 0;
+}
+}  // namespace
+
 void Dispatcher::reset() noexcept {
-    for (auto& q : queues_) {
-        while (Thread* t = q.pop_front()) {
-            t->state = ThreadState::Dead;
-        }
+    while (Thread* t = registry_.pop_front()) {
+        if (t->ready_link.owner) t->ready_link.owner->remove(t->ready_link);
+        detach_wait(*t);
+        t->state = ThreadState::Dead;
     }
     ready_lo_ = 0u;
     ready_hi_ = 0u;
@@ -100,9 +114,13 @@ Status Dispatcher::add_thread(Thread& thread, uint8_t priority) noexcept {
     if (priority >= kNumPriorities) {
         return Status::InvalidArg;
     }
-    if (thread.state != ThreadState::Dead || thread.ready_link.is_linked()) {
+    if (thread.state != ThreadState::Dead || thread.ready_link.is_linked() ||
+        thread.registry_link.is_linked() || thread.wait_link.is_linked() ||
+        thread.timer_link.is_linked()) {
         return Status::Busy;
     }
+    registry_.push_back(thread);
+    thread.deadline_us = 0;
     thread.base_priority = priority;
     thread.effective_priority = priority;
     enqueue_tail(thread);
@@ -121,10 +139,9 @@ Status Dispatcher::make_ready(Thread& thread) noexcept {
     if (thread.effective_priority >= kNumPriorities) {
         return Status::InvalidArg;
     }
-    if (thread.state == ThreadState::Ready || thread.state == ThreadState::Running ||
-        thread.state == ThreadState::Dead || thread.ready_link.is_linked()) {
-        return Status::Busy;
-    }
+    if (!registry_.contains(thread)) return Status::NotFound;
+    if (!is_blocked(thread.state) || thread.ready_link.is_linked()) return Status::Busy;
+    detach_wait(thread);
     enqueue_tail(thread);
     update_resched_flag();
     return Status::Ok;
@@ -159,10 +176,10 @@ Thread* Dispatcher::block_current(ThreadState blocked_state, const void* blocked
     if (current_ == nullptr) {
         return nullptr;
     }
-    if (blocked_state == ThreadState::Dead || blocked_state == ThreadState::Ready ||
-        blocked_state == ThreadState::Running) {
+    if (!is_blocked(blocked_state)) {
         return current_;
     }
+    current_->wait_link.priority = current_->effective_priority;
     current_->state = blocked_state;
     current_->blocked_on = blocked_on;
     current_ = nullptr;
@@ -173,8 +190,9 @@ Thread* Dispatcher::exit_current() noexcept {
     if (current_ == nullptr) {
         return nullptr;
     }
+    registry_.remove(*current_);
+    detach_wait(*current_);
     current_->state = ThreadState::Dead;
-    current_->blocked_on = nullptr;
     current_ = nullptr;
     return dispatch_highest();
 }
@@ -183,6 +201,10 @@ Status Dispatcher::set_effective_priority(Thread& thread, uint8_t new_priority) 
     if (new_priority >= kNumPriorities) {
         return Status::InvalidArg;
     }
+    if (!registry_.contains(thread)) return Status::NotFound;
+    if (thread.state == ThreadState::Ready &&
+        (thread.effective_priority >= kNumPriorities ||
+         !queues_[thread.effective_priority].contains(thread))) return Status::InvalidArg;
     if (thread.effective_priority == new_priority) {
         return Status::Ok;
     }
@@ -191,8 +213,14 @@ Status Dispatcher::set_effective_priority(Thread& thread, uint8_t new_priority) 
         dequeue_ready(thread);
         thread.effective_priority = new_priority;
         enqueue_tail(thread);
+    } else if (auto* wait = thread.wait_link.owner) {
+        wait->remove(thread.wait_link);
+        thread.effective_priority = new_priority;
+        thread.wait_link.priority = new_priority;
+        wait->insert(thread.wait_link);
     } else {
         thread.effective_priority = new_priority;
+        if (is_blocked(thread.state)) thread.wait_link.priority = new_priority;
     }
 
     update_resched_flag();
@@ -200,6 +228,26 @@ Status Dispatcher::set_effective_priority(Thread& thread, uint8_t new_priority) 
 }
 
 bool Dispatcher::verify_invariants() const noexcept {
+    if (!registry_.verify_invariants()) return false;
+    const int32_t running = current_ ? static_cast<int32_t>(current_->effective_priority) : -1;
+    if (need_resched_ != (highest_ready_priority() > running)) return false;
+    if (current_ && !registry_.contains(*current_)) return false;
+    for (Thread* t = registry_.front(); t; t = decltype(registry_)::next_of(t)) {
+        if (t->effective_priority >= kNumPriorities) return false;
+        if (t->state == ThreadState::Ready) {
+            if (!queues_[t->effective_priority].contains(*t)) return false;
+        } else if (t->ready_link.is_linked()) {
+            return false;
+        }
+        if (is_blocked(t->state)) {
+            if (t->wait_link.is_linked() && t->wait_link.priority != t->effective_priority)
+                return false;
+        } else {
+            if (t->state != ThreadState::Ready && t != current_) return false;
+            if (t->wait_link.is_linked() || t->timer_link.is_linked() || t->blocked_on)
+                return false;
+        }
+    }
     uint32_t total = 0u;
     for (uint8_t p = 0u; p < kNumPriorities; ++p) {
         if (!queues_[p].verify_invariants()) {
@@ -212,7 +260,7 @@ bool Dispatcher::verify_invariants() const noexcept {
         }
         uint32_t qcount = 0u;
         for (Thread* t = queues_[p].front(); t != nullptr; t = ReadyQueue::next_of(t)) {
-            if (t == current_) {
+            if (t == current_ || !registry_.contains(*t)) {
                 return false;  // running thread must not be in a ready queue
             }
             if (t->state != ThreadState::Ready) {

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <optional>
 #include <utility>
 
 namespace BoobOS {
@@ -24,23 +27,29 @@ constexpr bool is_ok(Status s) noexcept {
 }
 
 template <typename T>
-class Result {
+class [[nodiscard]] Result {
 public:
-    constexpr Result(const T& val) noexcept : status_(Status::Ok), has_value_(true), value_(val) {}
-    constexpr Result(T&& val) noexcept
-        : status_(Status::Ok), has_value_(true), value_(std::move(val)) {}
-    constexpr Result(Status err) noexcept : status_(err), has_value_(false), value_{} {}
+    constexpr Result(const T& val) noexcept : status_(Status::Ok), value_(val) {}
+    constexpr Result(T&& val) noexcept : status_(Status::Ok), value_(std::move(val)) {}
+    constexpr Result(Status err) noexcept
+        : status_(err == Status::Ok ? Status::InvalidArg : err) {}
 
-    constexpr bool ok() const noexcept { return has_value_ && status_ == Status::Ok; }
+    constexpr bool ok() const noexcept { return value_.has_value(); }
     constexpr explicit operator bool() const noexcept { return ok(); }
     constexpr Status status() const noexcept { return status_; }
-    constexpr const T& value() const noexcept { return value_; }
-    constexpr T& value() noexcept { return value_; }
+    constexpr const T* try_value() const noexcept { return value_ ? std::addressof(*value_) : nullptr; }
+    constexpr const T& value() const noexcept {
+        if (!ok()) std::abort();
+        return *value_;
+    }
+    constexpr T& value() noexcept {
+        if (!ok()) std::abort();
+        return *value_;
+    }
 
 private:
     Status status_;
-    bool has_value_;
-    T value_;
+    std::optional<T> value_;
 };
 
 }  // namespace BoobOS

@@ -3,6 +3,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <memory>
 #include <new>
 #include <utility>
 
@@ -29,8 +31,10 @@ class SoulPool {
     static_assert(Capacity > 0u, "SoulPool Capacity must be > 0");
     static_assert(Reserved <= Capacity, "SoulPool Reserved must be <= Capacity");
 
-    struct alignas(alignof(T)) Slot {
-        std::byte storage[sizeof(T)];
+    struct Slot {
+        alignas(T) std::byte storage[sizeof(T)];
+        uint64_t generation = 0;
+        T* object() noexcept { return std::launder(reinterpret_cast<T*>(storage)); }
         uint32_t next_free;
         bool in_use;
     };
@@ -38,12 +42,32 @@ class SoulPool {
     static constexpr uint32_t kInvalidIndex = 0xFFFFFFFFu;
 
 public:
+    // Handles belong to one live pool instance. A borrowed pointer expires at
+    // free/reset. Serialize get + use against free (including interrupt paths).
+    class Handle {
+    public:
+        constexpr Handle() noexcept = default;
+        // Nonempty only. Use pool.owns(handle) to check liveness.
+        constexpr explicit operator bool() const noexcept { return pool_ != nullptr; }
+
+    private:
+        friend class SoulPool;
+        Handle(const SoulPool* pool, uint32_t index, uint64_t generation) noexcept
+            : pool_(pool), index_(index), generation_(generation) {}
+        const SoulPool* pool_ = nullptr;
+        uint32_t index_ = kInvalidIndex;
+        uint64_t generation_ = 0;
+    };
+
     SoulPool() noexcept { reset(); }
+    ~SoulPool() noexcept { destroy_live_objects(); }
 
     SoulPool(const SoulPool&) = delete;
     SoulPool& operator=(const SoulPool&) = delete;
 
+    // Requires a quiescent pool. Never roll back slot generations.
     void reset() noexcept {
+        destroy_live_objects();
         for (uint32_t i = 0; i < Capacity; ++i) {
             slots_[i].next_free = (i + 1u < Capacity) ? (i + 1u) : kInvalidIndex;
             slots_[i].in_use = false;
@@ -55,45 +79,44 @@ public:
     }
 
     template <typename... Args>
-    T* alloc(Args&&... args) noexcept {
+    [[nodiscard]] Handle alloc(Args&&... args) noexcept {
         if (stats_.used >= (Capacity - Reserved)) {
             ++stats_.failed;
-            return nullptr;
+            return {};
         }
         return alloc_internal(std::forward<Args>(args)...);
     }
 
     template <typename... Args>
-    T* alloc_reserved(Args&&... args) noexcept {
+    [[nodiscard]] Handle alloc_reserved(Args&&... args) noexcept {
         if (stats_.used >= Capacity) {
             ++stats_.failed;
-            return nullptr;
+            return {};
         }
         return alloc_internal(std::forward<Args>(args)...);
     }
 
-    Status free(T* ptr) noexcept {
-        if (ptr == nullptr) {
-            return Status::InvalidArg;
-        }
-        const uint32_t idx = index_of(ptr);
-        if (idx == kInvalidIndex) {
-            return Status::InvalidArg;
-        }
-        if (!slots_[idx].in_use) {
-            return Status::Stale;  // double free
-        }
+    bool owns(Handle h) const noexcept {
+        return h.pool_ == this && h.index_ < Capacity && slots_[h.index_].in_use &&
+               slots_[h.index_].generation == h.generation_;
+    }
 
-        ptr->~T();
-        slots_[idx].in_use = false;
-        slots_[idx].next_free = free_head_;
-        free_head_ = idx;
+    [[nodiscard]] T* get(Handle h) noexcept {
+        return owns(h) ? slots_[h.index_].object() : nullptr;
+    }
+
+    [[nodiscard]] Status free(Handle h) noexcept {
+        if (h.pool_ != this || h.index_ >= Capacity) return Status::InvalidArg;
+        if (!owns(h)) return Status::Stale;
+        Slot& slot = slots_[h.index_];
+        slot.in_use = false;
+        std::destroy_at(slot.object());
+        slot.next_free = free_head_;
+        free_head_ = h.index_;
         --stats_.used;
         ++stats_.total_frees;
         return Status::Ok;
     }
-
-    bool owns(const T* ptr) const noexcept { return index_of(ptr) != kInvalidIndex; }
 
     uint32_t capacity() const noexcept { return Capacity; }
     uint32_t reserved() const noexcept { return Reserved; }
@@ -107,13 +130,25 @@ public:
     const SoulStats& stats() const noexcept { return stats_; }
 
 private:
+    void destroy_live_objects() noexcept {
+        for (auto& slot : slots_) {
+            if (slot.in_use) {
+                slot.in_use = false;
+                std::destroy_at(slot.object());
+            }
+        }
+    }
+
     template <typename... Args>
-    T* alloc_internal(Args&&... args) noexcept {
+    Handle alloc_internal(Args&&... args) noexcept {
         if (free_head_ == kInvalidIndex) {
             ++stats_.failed;
-            return nullptr;
+            return {};
         }
         const uint32_t idx = free_head_;
+        // Fail closed on generation exhaustion instead of reviving old handles.
+        if (slots_[idx].generation == UINT64_MAX) std::abort();
+        ++slots_[idx].generation;
         free_head_ = slots_[idx].next_free;
         slots_[idx].next_free = kInvalidIndex;
         slots_[idx].in_use = true;
@@ -124,22 +159,8 @@ private:
             stats_.highwater = stats_.used;
         }
 
-        return ::new (static_cast<void*>(slots_[idx].storage)) T(std::forward<Args>(args)...);
-    }
-
-    uint32_t index_of(const T* ptr) const noexcept {
-        const auto base = reinterpret_cast<std::uintptr_t>(slots_.data());
-        const auto addr = reinterpret_cast<std::uintptr_t>(ptr);
-        const auto stride = static_cast<std::uintptr_t>(sizeof(Slot));
-        const auto end = base + stride * Capacity;
-        if (addr < base || addr >= end) {
-            return kInvalidIndex;
-        }
-        const auto diff = addr - base;
-        if ((diff % stride) != 0u) {
-            return kInvalidIndex;
-        }
-        return static_cast<uint32_t>(diff / stride);
+        ::new (static_cast<void*>(slots_[idx].storage)) T(std::forward<Args>(args)...);
+        return Handle(this, idx, slots_[idx].generation);
     }
 
     std::array<Slot, Capacity> slots_{};

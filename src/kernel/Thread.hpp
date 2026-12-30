@@ -42,6 +42,7 @@ struct Thread {
 
     // Separate intrusive links: one primary state + dedicated links for ready,
     // wait (IPC/mutex/cond), and timer queues.
+    LinkNode registry_link{};  // Registered until exit or dispatcher reset.
     LinkNode ready_link{};
     PrilNode wait_link{};
     LinkNode timer_link{};
