@@ -424,14 +424,14 @@ int am335x_tusb_printf(const char* format, ...) {
 }
 
 void tud_cdc_line_state_cb(uint8_t, bool dtr, bool rts) {
-    if (!dtr) ++session;
+    if (!dtr) session = session + 1u;
     record("DTR/RTS", unsigned(dtr) | (unsigned(rts) << 1));
 }
 void tud_cdc_line_coding_cb(uint8_t, cdc_line_coding_t const* line) {
     record("BAUD", line ? unsigned(line->bit_rate) : 0u);
 }
 void tud_mount_cb(void) {
-    ++session;
+    session = session + 1u;
     record("MOUNT");
     const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
     LOG_I(kTag,
@@ -444,14 +444,14 @@ void tud_mount_cb(void) {
 
 void tud_umount_cb(void) {
     record("UMOUNT");
-    ++session;
+    session = session + 1u;
     if (pwmOk) Garland::output({0,0});
     LOG_I(kTag, "USB0 unmounted");
 }
 
 void tud_suspend_cb(bool remote_wakeup_en) {
     record("SUSPEND");
-    ++session;
+    session = session + 1u;
     if (pwmOk) Garland::output({0,0});
     (void)remote_wakeup_en;
     LOG_I(kTag, "USB0 suspended");

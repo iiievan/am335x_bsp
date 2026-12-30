@@ -1502,7 +1502,7 @@ void UsbDeviceTask(void* param) {
             read_failed = !ok;
             const auto action = gate.sample(now, ok, status);
             if (action == UsbPower::Action::Disconnect) {
-                ++g_session;
+                g_session = g_session + 1u;
                 g_usb_allowed = false;
                 tud_disconnect();
                 unplug_pending = true;
@@ -1795,7 +1795,7 @@ int32_t HandleRead10(uint8_t lun,
 
     const Status st = card.read_blocks(lba, static_cast<uint8_t*>(buffer), nblocks);
     if (st != Status::OK) {
-        ++io_errors;
+        io_errors = io_errors + 1u;
         LOG_E(kTag, "LUN%u READ10 failed lba=%lu n=%lu (%s)",
               unsigned(lun),
               static_cast<unsigned long>(lba),
@@ -1856,7 +1856,7 @@ int32_t HandleWrite10(uint8_t lun,
     g_write_lun = lun;
     g_write_started_ms = HAL::USB::NowMs();
     g_write_in_progress = true;
-    ++write_calls;
+    write_calls = write_calls + 1u;
     const Status st = card.write_blocks(lba, buffer, nblocks);
     const uint32_t elapsed = HAL::USB::NowMs() - g_write_started_ms;
     g_write_in_progress = false;
@@ -1864,7 +1864,7 @@ int32_t HandleWrite10(uint8_t lun,
         max_write_ms = elapsed;
     }
     if (st != Status::OK) {
-        ++io_errors;
+        io_errors = io_errors + 1u;
         LOG_E(kTag, "LUN%u WRITE10 failed lba=%lu n=%lu (%s)",
               unsigned(lun),
               static_cast<unsigned long>(lba),
@@ -1941,7 +1941,7 @@ void tud_cdc_line_coding_cb(uint8_t itf, cdc_line_coding_t const* p_line_coding)
 }
 
 void tud_mount_cb(void) {
-    ++g_session;
+    g_session = g_session + 1u;
     const auto s = TinyUsbDevice::GetStats(PortId::kUsb0);
     RecordEvent(EventKind::kMount, s.address, static_cast<uint16_t>(s.speed), s.irq_count);
     if (g_sd_ready) {
@@ -1963,7 +1963,7 @@ void tud_mount_cb(void) {
 }
 
 void tud_umount_cb(void) {
-    ++g_session;
+    g_session = g_session + 1u;
     RecordEvent(EventKind::kUmount, 0u, 0u, 0u);
     // Re-lock and detach eMMC whenever USB host disconnects.
     {

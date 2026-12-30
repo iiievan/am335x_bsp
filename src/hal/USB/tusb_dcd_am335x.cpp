@@ -253,9 +253,9 @@ void EmitDevXferComplete(uint8_t rhport,
                          bool in_isr) noexcept {
     auto& st = s_dev_ports[rhport];
     if (result == XFER_RESULT_SUCCESS) {
-        ++st.xfer_completed;
+        st.xfer_completed = st.xfer_completed + 1u;
     } else {
-        ++st.xfer_errors;
+        st.xfer_errors = st.xfer_errors + 1u;
     }
 #if defined(AM335X_MSC_TRACE) && AM335X_MSC_TRACE
     if (rhport == 0u && tu_edpt_number(ep_addr) == kTraceEndpoint) {
@@ -273,7 +273,7 @@ void PrepareEp0SetupState(DevPortState& st, const uint8_t setup[8]) noexcept {
     st.ep0_last_in_packet = false;
     st.ep0_rxrdy_cleared = false;
     st.ep0_state = Ep0DevState::kIdle;
-    ++st.setup_packets;
+    st.setup_packets = st.setup_packets + 1u;
 }
 
 // Extracts any deferred SETUP under IrqGuard/ISR so dcd_event_setup_received() can be
@@ -1410,27 +1410,27 @@ void dcd_int_handler(uint8_t rhport) {
         st.suspended = false;
         const tusb_speed_t spd = core.POWER.b.HSMODE ? TUSB_SPEED_HIGH : TUSB_SPEED_FULL;
         st.speed = (spd == TUSB_SPEED_HIGH) ? Speed::kHigh : Speed::kFull;
-        ++st.bus_resets;
+        st.bus_resets = st.bus_resets + 1u;
         // Old non-control endpoint IRQs from before reset do not belong to the new session.
         ep_stat &= WrapperIrq0::kEp0;
         dcd_event_bus_reset(rhport, spd, true);
     }
 
     if (usb_stat & WrapperIrq1::kDisconnect) {
-        ++st.bus_disconnects;
+        st.bus_disconnects = st.bus_disconnects + 1u;
         st.connected = false;
         st.suspended = false;
         dcd_event_bus_signal(rhport, DCD_EVENT_UNPLUGGED, true);
     }
 
     if (usb_stat & WrapperIrq1::kSuspend) {
-        ++st.bus_suspends;
+        st.bus_suspends = st.bus_suspends + 1u;
         st.suspended = true;
         dcd_event_bus_signal(rhport, DCD_EVENT_SUSPEND, true);
     }
 
     if (usb_stat & WrapperIrq1::kResume) {
-        ++st.bus_resumes;
+        st.bus_resumes = st.bus_resumes + 1u;
         st.suspended = false;
         dcd_event_bus_signal(rhport, DCD_EVENT_RESUME, true);
     }

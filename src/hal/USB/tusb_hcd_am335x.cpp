@@ -160,9 +160,9 @@ void EmitXferComplete(uint8_t rhport,
                       bool in_isr) noexcept {
     auto& st = s_ports[rhport];
     if (result == XFER_RESULT_SUCCESS) {
-        ++st.xfer_completed;
+        st.xfer_completed = st.xfer_completed + 1u;
     } else {
-        ++st.xfer_errors;
+        st.xfer_errors = st.xfer_errors + 1u;
     }
 
     hcd_event_t event{};
@@ -178,7 +178,7 @@ void EmitXferComplete(uint8_t rhport,
 void EmitAttach(uint8_t rhport, bool in_isr) noexcept {
     auto& st = s_ports[rhport];
     st.attach_notified = true;
-    ++st.attach_events;
+    st.attach_events = st.attach_events + 1u;
     hcd_event_device_attach(rhport, in_isr);
 }
 
@@ -188,7 +188,7 @@ void EmitRemove(uint8_t rhport, bool in_isr) noexcept {
     st.line_seen_at_ms = 0;
     st.in_bus_reset = false;
     st.ep0_stage = Ep0Stage::kIdle;
-    ++st.remove_events;
+    st.remove_events = st.remove_events + 1u;
     hcd_event_device_remove(rhport, in_isr);
 }
 
@@ -591,7 +591,7 @@ void TinyUsbHost::ServicePort(PortId port) noexcept {
         st.vbus_fault_pending = false;
         if (st.vbus_restarts < PortTimings::kMaxVbusRestarts) {
             ++st.vbus_restarts;
-            ++st.vbus_recoveries;
+            st.vbus_recoveries = st.vbus_recoveries + 1u;
             (void)RestartSessionForRecovery(rhport, "VBUS fault", true);
         } else {
             LOG_E(kTag, "%s VBUS recovery attempts exhausted", PortName(port));
@@ -638,7 +638,7 @@ void TinyUsbHost::ServicePort(PortId port) noexcept {
             } else if ((now - st.hostmode_stuck_at_ms) >= PortTimings::kHostModeTimeoutMs &&
                        st.hostmode_restarts < PortTimings::kMaxHostModeRestarts) {
                 ++st.hostmode_restarts;
-                ++st.hostmode_recoveries;
+                st.hostmode_recoveries = st.hostmode_recoveries + 1u;
                 (void)RestartSessionForRecovery(rhport, "HOSTMODE timeout", false);
             }
         } else {

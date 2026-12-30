@@ -345,7 +345,7 @@ int32_t tud_msc_read10_cb(uint8_t lun,
 
     const Status st = g_sd_card.read_blocks(lba, static_cast<uint8_t*>(buffer), nblocks);
     if (st != Status::OK) {
-        ++g_io_errors;
+        g_io_errors = g_io_errors + 1u;
         LOG_E(kTag, "SD READ10 failed lba=%lu n=%lu (%s)",
               static_cast<unsigned long>(lba),
               static_cast<unsigned long>(nblocks),
@@ -389,7 +389,7 @@ int32_t tud_msc_write10_cb(uint8_t lun,
 
     const Status st = g_sd_card.write_blocks(lba, buffer, nblocks);
     if (st != Status::OK) {
-        ++g_io_errors;
+        g_io_errors = g_io_errors + 1u;
         LOG_E(kTag, "SD WRITE10 failed lba=%lu n=%lu (%s)",
               static_cast<unsigned long>(lba),
               static_cast<unsigned long>(nblocks),
