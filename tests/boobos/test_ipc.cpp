@@ -74,6 +74,7 @@ void test_basic_send_receive_reply_and_msgsize() {
     if (e.disp.current() != &server) {
         CHECK(e.disp.preempt() == &server);
     }
+    rx = e.ipc.take_receive_result(server);
     CHECK(rx.kind == ReceiveEvent::Kind::Message);
     CHECK(rx.length == 8u);
     CHECK(std::memcmp(rx.payload.data(), req.data(), 8u) == 0);
@@ -100,6 +101,7 @@ void test_basic_send_receive_reply_and_msgsize() {
     CHECK(e.disp.current() == &client);
     CHECK(e.ipc.msg_send(client, co, {}) == Status::Ok);
     CHECK(e.disp.preempt() == &server);
+    rx = e.ipc.take_receive_result(server);
     CHECK(rx.kind == ReceiveEvent::Kind::Message);
     CHECK(rx.length == 0u);
     CHECK(static_cast<bool>(rx.rcvid));
@@ -250,6 +252,7 @@ void test_tie_break_reply_vs_timeout() {
         CHECK(e.ipc.msg_send(client, co, {}, 500u) == Status::Ok);
         CHECK(e.disp.preempt() == &server);
 
+        rx = e.ipc.take_receive_result(server);
         CHECK(e.clock.advance_to(500u) == Status::Ok);
         const std::array<uint8_t, 2> rep = {0x42u, 0x24u};
         CHECK(e.ipc.msg_reply(server, rx.rcvid, Status::Ok, rep) == Status::Ok);
@@ -279,6 +282,7 @@ void test_tie_break_reply_vs_timeout() {
         CHECK(e.ipc.msg_send(client, co, {}, 500u) == Status::Ok);
         CHECK(e.disp.preempt() == &server);
 
+        rx = e.ipc.take_receive_result(server);
         CHECK(e.clock.advance_to(500u) == Status::Ok);
         CHECK(e.ipc.process_timeouts() == 1u);
         CHECK(e.ipc.msg_reply(server, rx.rcvid, Status::Ok) == Status::Stale);
@@ -319,6 +323,7 @@ void test_priority_inversion_5_10_30_50_and_cancel() {
     CHECK(e.disp.need_resched());
     CHECK(e.disp.preempt() == &server);
 
+    rx = e.ipc.take_receive_result(server);
     // CPU-bound thread (30) arrives and preempts Server (10 < 30).
     CHECK(e.disp.add_thread(cpu30, 30) == Status::Ok);
     CHECK(e.disp.need_resched());

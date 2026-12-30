@@ -5,6 +5,10 @@
 namespace BoobOS {
 
 void IpcKernel::reset() noexcept {
+    for (auto h : live_channels_) {
+        if (auto* ch = channels_.get(h)) destroy_channel_internal(*ch);
+    }
+    receive_slots_.fill({});
     channels_.reset();
     connections_.reset();
     messages_.reset();
@@ -53,7 +57,7 @@ Channel* IpcKernel::find_owned_channel(const Thread& owner) noexcept {
 const Channel* IpcKernel::find_owned_channel(const Thread& owner) const noexcept {
     for (const auto& ch_handle : live_channels_) {
         if (channels_.owns(ch_handle)) {
-            const Channel* ch = const_cast<SoulPool<Channel, kMaxChannels>&>(channels_).get(ch_handle);
+            const Channel* ch = channels_.get(ch_handle);
             if (ch && ch->owner == &owner && !ch->closing) return ch;
         }
     }
@@ -70,7 +74,7 @@ void IpcKernel::free_pulse_entry(PulseEntry& pe) noexcept {
 }
 
 Result<ChannelHandle> IpcKernel::channel_create(Thread& owner) noexcept {
-    if (owner.state == ThreadState::Dead) return Status::InvalidArg;
+    if (!disp_.registered(owner) || owner.state == ThreadState::Dead) return Status::InvalidArg;
     // v0.2: one channel per server thread.
     if (find_owned_channel(owner) != nullptr) return Status::Busy;
 
@@ -122,7 +126,7 @@ uint8_t IpcKernel::compute_target_priority(const Thread& thread) const noexcept 
         const RcvId active_h = channel_active_rcvid_[ch->table_idx];
         if (messages_.owns(active_h)) {
             const MessageTx* active =
-                const_cast<SoulPool<MessageTx, kMaxMessages>&>(messages_).get(active_h);
+                messages_.get(active_h);
             if (active && active->phase == MessageTx::Phase::Received && active->client != nullptr) {
                 if (active->client->effective_priority > target) {
                     target = active->client->effective_priority;
@@ -156,7 +160,7 @@ void IpcKernel::recompute_priority_chain(Thread* start) noexcept {
             break;
         }
         MessageTx* tx = messages_.get(cs->pending_tx);
-        if (tx == nullptr || tx->phase == MessageTx::Phase::CancelledByClient) {
+        if (tx == nullptr) {
             break;
         }
         Channel* downstream = channels_.get(tx->channel);
@@ -177,12 +181,12 @@ bool IpcKernel::would_create_cycle(const Thread& client, const Thread& target_se
             return false;
         }
         const MessageTx* tx =
-            const_cast<SoulPool<MessageTx, kMaxMessages>&>(messages_).get(cs->pending_tx);
-        if (tx == nullptr || tx->phase == MessageTx::Phase::CancelledByClient) {
+            messages_.get(cs->pending_tx);
+        if (tx == nullptr) {
             return false;
         }
         const Channel* next_ch =
-            const_cast<SoulPool<Channel, kMaxChannels>&>(channels_).get(tx->channel);
+            channels_.get(tx->channel);
         if (next_ch == nullptr || next_ch->closing) {
             return false;
         }
@@ -191,7 +195,34 @@ bool IpcKernel::would_create_cycle(const Thread& client, const Thread& target_se
         }
         cur = next_ch->owner;
     }
-    return false;
+    // Fail closed if a configuration change makes the chain too long.
+    return cur != nullptr;
+}
+
+IpcKernel::ReceiveSlot* IpcKernel::receive_slot(const Thread& server) noexcept {
+    for (auto& slot : receive_slots_) {
+        if (slot.thread == &server) return &slot;
+    }
+    return nullptr;
+}
+
+ReceiveEvent IpcKernel::take_receive_result(const Thread& server) noexcept {
+    auto* slot = receive_slot(server);
+    if (!slot || slot->event.kind == ReceiveEvent::Kind::None) return {};
+    const ReceiveEvent event = slot->event;
+    *slot = {};
+    return event;
+}
+
+void IpcKernel::revoke_received(Channel& ch, RcvId id) noexcept {
+    if (auto* slot = receive_slot(*ch.owner)) {
+        // Direct handoff may have completed before the server was scheduled.
+        slot->event = {};
+        slot->event.kind = ReceiveEvent::Kind::Cancelled;
+    }
+    channel_active_rcvid_[ch.table_idx] = {};
+    if (ch.cancel_notifications != UINT32_MAX) ++ch.cancel_notifications;
+    (void)messages_.free(id);
 }
 
 void IpcKernel::complete_client(Thread& client, Status st, std::span<const uint8_t> reply) noexcept {
@@ -213,15 +244,14 @@ void IpcKernel::deliver_tx_to_waiting_server(Channel& ch, MessageTx& tx, RcvId t
     channel_active_rcvid_[ch.table_idx] = tx_h;
     ch.owner_waiting = false;
 
-    if (ch.owner_rx_out != nullptr) {
-        ReceiveEvent& out = *ch.owner_rx_out;
+    if (auto* slot = receive_slot(*ch.owner)) {
+        ReceiveEvent& out = slot->event;
         out.kind = ReceiveEvent::Kind::Message;
         out.rcvid = tx_h;
         out.length = tx.req_len;
         if (tx.req_len > 0u) {
             std::memcpy(out.payload.data(), tx.req_buf.data(), tx.req_len);
         }
-        ch.owner_rx_out = nullptr;
     }
 
     (void)timers_.cancel(*ch.owner);
@@ -231,13 +261,12 @@ void IpcKernel::deliver_tx_to_waiting_server(Channel& ch, MessageTx& tx, RcvId t
 
 void IpcKernel::deliver_pulse_to_waiting_server(Channel& ch, const PulseData& pdata) noexcept {
     ch.owner_waiting = false;
-    if (ch.owner_rx_out != nullptr) {
-        ReceiveEvent& out = *ch.owner_rx_out;
+    if (auto* slot = receive_slot(*ch.owner)) {
+        ReceiveEvent& out = slot->event;
         out.kind = ReceiveEvent::Kind::Pulse;
         out.rcvid = {};
         out.length = 0u;
         out.pulse = pdata;
-        ch.owner_rx_out = nullptr;
     }
     (void)timers_.cancel(*ch.owner);
     (void)disp_.make_ready(*ch.owner);
@@ -245,11 +274,10 @@ void IpcKernel::deliver_pulse_to_waiting_server(Channel& ch, const PulseData& pd
 
 void IpcKernel::complete_waiting_server(Channel& ch, ReceiveEvent::Kind kind) noexcept {
     ch.owner_waiting = false;
-    if (ch.owner_rx_out != nullptr) {
-        ch.owner_rx_out->kind = kind;
-        ch.owner_rx_out->rcvid = {};
-        ch.owner_rx_out->length = 0u;
-        ch.owner_rx_out = nullptr;
+    if (auto* slot = receive_slot(*ch.owner)) {
+        slot->event.kind = kind;
+        slot->event.rcvid = {};
+        slot->event.length = 0u;
     }
     (void)timers_.cancel(*ch.owner);
     (void)disp_.make_ready(*ch.owner);
@@ -272,13 +300,27 @@ Status IpcKernel::msg_send(Thread& client,
     // 3. Deadlock cycle check BEFORE blocking.
     if (would_create_cycle(client, *ch->owner)) return Status::Deadlock;
 
+    if (deadline_us && deadline_us <= clock_.now_us()) return Status::TimedOut;
+    if (client.timer_link.is_linked() || client.wait_link.is_linked()) return Status::Busy;
+
     // 4. Allocate transaction object & client state.
     ClientState* cs = find_or_alloc_client_state(client);
     if (cs == nullptr) return Status::NoMem;
-    if (messages_.owns(cs->pending_tx)) return Status::Busy;
+    if (cs->has_result || messages_.owns(cs->pending_tx)) return Status::Busy;
 
     RcvId tx_h = messages_.alloc();
-    if (!tx_h) return Status::NoMem;
+    if (!tx_h) {
+        *cs = {};
+        return Status::NoMem;
+    }
+    if (deadline_us != kNoDeadline) {
+        const auto armed = timers_.arm(client, deadline_us);
+        if (!is_ok(armed)) {
+            (void)messages_.free(tx_h);
+            *cs = {};
+            return armed;
+        }
+    }
     MessageTx* tx = messages_.get(tx_h);
     tx->client = &client;
     tx->channel = live_channels_[ch->table_idx];
@@ -293,9 +335,6 @@ Status IpcKernel::msg_send(Thread& client,
     // 5. Immediate rendezvous if server is already blocked in MsgReceive.
     if (ch->owner_waiting && ch->owner->state == ThreadState::BlockedReceive) {
         (void)disp_.block_current(ThreadState::BlockedReply, ch);
-        if (deadline_us != kNoDeadline) {
-            (void)timers_.arm(client, deadline_us);
-        }
         deliver_tx_to_waiting_server(*ch, *tx, tx_h);
         return Status::Ok;
     }
@@ -306,9 +345,6 @@ Status IpcKernel::msg_send(Thread& client,
     client.wait_link.type = PrilType::Thread;
     client.wait_link.priority = client.effective_priority;
     (void)ch->send_queue.insert(client.wait_link, &client);
-    if (deadline_us != kNoDeadline) {
-        (void)timers_.arm(client, deadline_us);
-    }
 
     // BoobOS v0.2 PI: immediately boost server (and its chain) for waiting high-priority sender.
     recompute_priority_chain(ch->owner);
@@ -325,6 +361,8 @@ Status IpcKernel::msg_receive(Thread& server,
     if (ch->owner != &server) return Status::InvalidArg;
     if (messages_.owns(channel_active_rcvid_[ch->table_idx])) return Status::Busy;
 
+    if (receive_slot(server) || server.timer_link.is_linked()) return Status::Busy;
+    if (deadline_us && deadline_us <= clock_.now_us()) return Status::TimedOut;
     out = ReceiveEvent{};
 
     // Pop highest-priority queued event (Pulse or waiting Thread).
@@ -361,13 +399,18 @@ Status IpcKernel::msg_receive(Thread& server,
     }
 
     // Queue empty: block server in RECEIVE_WAIT.
-    ch->owner_waiting = true;
-    ch->owner_rx_out = &out;
-    (void)disp_.block_current(ThreadState::BlockedReceive, ch);
-    if (deadline_us != kNoDeadline) {
-        (void)timers_.arm(server, deadline_us);
+    for (auto& slot : receive_slots_) {
+        if (slot.thread) continue;
+        if (deadline_us != kNoDeadline) {
+            const auto armed = timers_.arm(server, deadline_us);
+            if (!is_ok(armed)) return armed;
+        }
+        slot.thread = &server;
+        ch->owner_waiting = true;
+        (void)disp_.block_current(ThreadState::BlockedReceive, ch);
+        return Status::Again;
     }
-    return Status::Again;
+    return Status::NoMem;
 }
 
 Status IpcKernel::msg_reply(Thread& server,
@@ -385,15 +428,8 @@ Status IpcKernel::msg_reply(Thread& server,
     // Must match the server's currently active rcvid.
     if (messages_.get(channel_active_rcvid_[ch->table_idx]) != tx) return Status::Stale;
 
+    if (disp_.current() != &server) return Status::InvalidArg;
     channel_active_rcvid_[ch->table_idx] = {};
-
-    // Single-winner check: client already timed out or exited after receive.
-    if (tx->phase == MessageTx::Phase::CancelledByClient || tx->client == nullptr) {
-        (void)messages_.free(rcvid);
-        recompute_priority_chain(&server);
-        return Status::Stale;
-    }
-
     Thread* client = tx->client;
     (void)messages_.free(rcvid);
 
@@ -492,13 +528,7 @@ uint32_t IpcKernel::process_timeouts() noexcept {
             const RcvId tx_h = (cs != nullptr) ? cs->pending_tx : RcvId{};
             MessageTx* tx = messages_.get(tx_h);
             Channel* ch = (tx != nullptr) ? channels_.get(tx->channel) : nullptr;
-            if (tx != nullptr) {
-                tx->phase = MessageTx::Phase::CancelledByClient;
-                tx->client = nullptr;
-            }
-            if (ch != nullptr) {
-                ++ch->cancel_notifications;
-            }
+            if (ch != nullptr) revoke_received(*ch, tx_h);
             complete_client(*t, Status::TimedOut);
             if (ch != nullptr && ch->owner != nullptr) {
                 recompute_priority_chain(ch->owner);
@@ -551,6 +581,12 @@ void IpcKernel::destroy_channel_internal(Channel& ch) noexcept {
 
     // 3. If owner itself was waiting on this channel, wake it with Closed.
     Thread* owner = ch.owner;
+    if (auto* slot = receive_slot(*owner)) {
+        if (slot->event.kind == ReceiveEvent::Kind::Message) {
+            slot->event = {};
+            slot->event.kind = ReceiveEvent::Kind::Closed;
+        }
+    }
     if (ch.owner_waiting && owner != nullptr && owner->state == ThreadState::BlockedReceive) {
         complete_waiting_server(ch, ReceiveEvent::Kind::Closed);
     }
@@ -575,6 +611,7 @@ Status IpcKernel::channel_destroy(Thread& owner, ChannelHandle chid) noexcept {
 }
 
 void IpcKernel::on_thread_exit(Thread& thread) noexcept {
+    if (!disp_.registered(thread)) return;
     (void)timers_.cancel(thread);
 
     // 1. If thread owns a channel, destroy it and release all clients.
@@ -591,9 +628,7 @@ void IpcKernel::on_thread_exit(Thread& thread) noexcept {
                 if (ch != nullptr) (void)ch->send_queue.remove(thread.wait_link);
                 (void)messages_.free(tx_h);
             } else if (tx->phase == MessageTx::Phase::Received) {
-                tx->phase = MessageTx::Phase::CancelledByClient;
-                tx->client = nullptr;
-                if (ch != nullptr) ++ch->cancel_notifications;
+                if (ch != nullptr) revoke_received(*ch, tx_h);
             }
             if (ch != nullptr && ch->owner != nullptr) {
                 recompute_priority_chain(ch->owner);
@@ -601,6 +636,8 @@ void IpcKernel::on_thread_exit(Thread& thread) noexcept {
         }
         *cs = ClientState{};
     }
+    if (auto* slot = receive_slot(thread)) *slot = {};
+    (void)disp_.retire(thread);
 }
 
 ReplyResult IpcKernel::take_client_result(const Thread& client) noexcept {
@@ -609,14 +646,13 @@ ReplyResult IpcKernel::take_client_result(const Thread& client) noexcept {
         return ReplyResult{};
     }
     ReplyResult r = cs->result;
-    cs->has_result = false;
-    cs->result = ReplyResult{};
+    *cs = {};
     return r;
 }
 
 uint32_t IpcKernel::cancel_notifications(ChannelHandle chid) const noexcept {
     if (!channels_.owns(chid)) return 0u;
-    const Channel* ch = const_cast<SoulPool<Channel, kMaxChannels>&>(channels_).get(chid);
+    const Channel* ch = channels_.get(chid);
     return ch ? ch->cancel_notifications : 0u;
 }
 
@@ -624,18 +660,88 @@ bool IpcKernel::verify_invariants() const noexcept {
     if (!disp_.verify_invariants()) return false;
     if (!timers_.verify_invariants()) return false;
 
-    for (const auto& ch_h : live_channels_) {
-        if (!channels_.owns(ch_h)) continue;
-        const Channel* ch = const_cast<SoulPool<Channel, kMaxChannels>&>(channels_).get(ch_h);
-        if (ch == nullptr || !ch->send_queue.verify_invariants()) return false;
-        if (ch->owner == nullptr) return false;
-        if (ch->owner->state != ThreadState::Dead) {
-            if (ch->owner->effective_priority != compute_target_priority(*ch->owner)) {
-                return false;
+    uint32_t channels = 0, pulses = 0, pending = 0, received = 0, queued = 0;
+    for (uint32_t i = 0; i < kMaxChannels; ++i) {
+        const Channel* ch = channels_.get(live_channels_[i]);
+        const MessageTx* active = messages_.get(channel_active_rcvid_[i]);
+        if (!ch) {
+            if (live_channels_[i] || channel_active_rcvid_[i]) return false;
+            continue;
+        }
+        ++channels;
+        if (ch->table_idx != i || ch->closing || !ch->send_queue.verify_invariants() ||
+            !ch->owner || !disp_.registered(*ch->owner) ||
+            ch->owner->effective_priority != compute_target_priority(*ch->owner)) return false;
+        if (ch->owner_waiting != (ch->owner->state == ThreadState::BlockedReceive)) return false;
+        if (ch->owner_waiting && (active || !ch->send_queue.empty())) return false;
+        if (channel_active_rcvid_[i]) {
+            if (!active || active->phase != MessageTx::Phase::Received ||
+                channels_.get(active->channel) != ch) return false;
+            ++received;
+        }
+        for (auto* node = ch->send_queue.front(); node; node = node->next) {
+            if (!node->item) return false;
+            if (node->type == PrilType::Pulse) {
+                const auto* pulse = static_cast<const PulseEntry*>(node->item);
+                if (&pulse->node != node || pulse->slot_idx >= kMaxPulses ||
+                    pulses_.get(pulse_handles_[pulse->slot_idx]) != pulse ||
+                    pulse->data.priority != node->priority || !pulse->data.count) return false;
+                ++pulses;
+            } else {
+                const auto* t = static_cast<const Thread*>(node->item);
+                if (node->type != PrilType::Thread || &t->wait_link != node ||
+                    t->state != ThreadState::BlockedSend || t->blocked_on != ch) return false;
+                ++queued;
             }
         }
     }
-    return true;
+    for (const auto& cs : client_states_) {
+        if (!cs.thread) continue;
+        const Thread& t = *cs.thread;
+        if (!disp_.registered(t)) return false;
+        if (cs.has_result) {
+            if (cs.pending_tx) return false;
+            continue;
+        }
+        const MessageTx* tx = messages_.get(cs.pending_tx);
+        if (!tx || tx->client != &t) return false;
+        const Channel* ch = channels_.get(tx->channel);
+        if (!ch || t.blocked_on != ch) return false;
+        if (tx->phase == MessageTx::Phase::Queued) {
+            if (t.state != ThreadState::BlockedSend || t.wait_link.owner != &ch->send_queue)
+                return false;
+        } else if (t.state != ThreadState::BlockedReply || t.wait_link.is_linked() ||
+                   messages_.get(channel_active_rcvid_[ch->table_idx]) != tx) return false;
+        ++pending;
+    }
+    for (const auto& slot : receive_slots_) {
+        if (!slot.thread) continue;
+        if (!disp_.registered(*slot.thread)) return false;
+        const auto* ch = find_owned_channel(*slot.thread);
+        if (slot.event.kind == ReceiveEvent::Kind::None && (!ch || !ch->owner_waiting))
+            return false;
+        if (slot.event.kind == ReceiveEvent::Kind::Message &&
+            (!ch || !messages_.owns(slot.event.rcvid) ||
+             messages_.get(slot.event.rcvid) != messages_.get(channel_active_rcvid_[ch->table_idx])))
+            return false;
+    }
+    using Registry = decltype(disp_.registry_);
+    for (auto* t = disp_.registry_.front(); t; t = Registry::next_of(t)) {
+        if (t->state == ThreadState::BlockedReceive) {
+            const Channel* ch = find_owned_channel(*t);
+            if (!ch || !ch->owner_waiting || t->blocked_on != ch) return false;
+            bool waiting = false;
+            for (const auto& slot : receive_slots_)
+                if (slot.thread == t && slot.event.kind == ReceiveEvent::Kind::None) waiting = true;
+            if (!waiting) return false;
+        } else if (t->state == ThreadState::BlockedSend || t->state == ThreadState::BlockedReply) {
+            const auto* cs = find_client_state(*t);
+            if (!cs || !messages_.owns(cs->pending_tx)) return false;
+        } else continue;
+        if ((t->deadline_us != kNoDeadline) != timers_.contains(*t)) return false;
+    }
+    return channels == channels_.used() && pulses == pulses_.used() &&
+           pending == messages_.used() && pending == queued + received;
 }
 
 }  // namespace BoobOS

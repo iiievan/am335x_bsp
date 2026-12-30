@@ -186,6 +186,20 @@ Thread* Dispatcher::block_current(ThreadState blocked_state, const void* blocked
     return dispatch_highest();
 }
 
+Status Dispatcher::retire(Thread& thread) noexcept {
+    if (!registered(thread)) return Status::NotFound;
+    if (&thread == current_) {
+        exit_current();
+    } else {
+        if (thread.state == ThreadState::Ready) dequeue_ready(thread);
+        detach_wait(thread);
+        registry_.remove(thread);
+        thread.state = ThreadState::Dead;
+        update_resched_flag();
+    }
+    return Status::Ok;
+}
+
 Thread* Dispatcher::exit_current() noexcept {
     if (current_ == nullptr) {
         return nullptr;

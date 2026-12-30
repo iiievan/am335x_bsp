@@ -64,6 +64,9 @@ public:
 
     Thread* current() const noexcept { return current_; }
     bool need_resched() const noexcept { return need_resched_; }
+    bool registered(const Thread& t) const noexcept { return registry_.contains(t); }
+    // Only after protocol-specific cancellation, while the kernel is serialized.
+    [[nodiscard]] Status retire(Thread& thread) noexcept;
     uint32_t registered_count() const noexcept { return registry_.size(); }
     uint32_t ready_count() const noexcept { return ready_count_; }
     uint32_t ready_count_at(uint8_t prio) const noexcept {
@@ -74,6 +77,7 @@ public:
     bool verify_invariants() const noexcept;
 
 private:
+    friend class IpcKernel;  // Cross-check all blocked TCBs in verify_invariants().
     using ReadyQueue = IntrusiveList<Thread, &Thread::ready_link>;
 
     void enqueue_tail(Thread& thread) noexcept;

@@ -105,6 +105,11 @@ public:
         return owns(h) ? slots_[h.index_].object() : nullptr;
     }
 
+    [[nodiscard]] const T* get(Handle h) const noexcept {
+        if (!owns(h)) return nullptr;
+        return std::launder(reinterpret_cast<const T*>(slots_[h.index_].storage));
+    }
+
     [[nodiscard]] Status free(Handle h) noexcept {
         if (h.pool_ != this || h.index_ >= Capacity) return Status::InvalidArg;
         if (!owns(h)) return Status::Stale;

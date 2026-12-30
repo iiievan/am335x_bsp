@@ -36,8 +36,6 @@ struct ReplyResult {
     std::array<uint8_t, kMaxInlineMsgBytes> payload{};
 };
 
-struct ReceiveEvent;
-
 struct PulseEntry {
     PrilNode node{};
     PulseData data{};
@@ -50,7 +48,6 @@ struct Channel {
     Thread* owner = nullptr;
     PrilList send_queue{};  // Waiting senders (PrilType::Thread) + Pulses (PrilType::Pulse)
     bool owner_waiting = false;
-    ReceiveEvent* owner_rx_out = nullptr;
     uint32_t cancel_notifications = 0u;
     bool closing = false;
 };
@@ -66,7 +63,6 @@ struct MessageTx {
     enum class Phase : uint8_t {
         Queued = 0,       // Client in BlockedSend, waiting in channel.send_queue
         Received,         // Server accepted, client in BlockedReply
-        CancelledByClient // Client timed out or exited after receive; reply must fail Stale
     };
 
     Phase phase = Phase::Queued;
@@ -84,6 +80,7 @@ struct ReceiveEvent {
         Pulse,
         TimedOut,
         Closed,
+        Cancelled,
     };
 
     Kind kind = Kind::None;
@@ -93,7 +90,8 @@ struct ReceiveEvent {
     PulseData pulse{};
 };
 
-// Host-testable & ARM-ready synchronous IPC + Pulse + Timeout + BoobOS v0.2 PI engine.
+// Serialized host model: caller owns the kernel lock on a preemptible target.
+// Keep TCBs alive until on_thread_exit. Reset IPC before resetting the dispatcher.
 class IpcKernel {
 public:
     IpcKernel(Dispatcher& dispatcher, VirtualClock& clock, TimerQueue& timers) noexcept
@@ -102,9 +100,12 @@ public:
     IpcKernel(const IpcKernel&) = delete;
     IpcKernel& operator=(const IpcKernel&) = delete;
 
+    // Quiescent reset wakes blocked IPC participants and discards unread results.
+    // Non-IPC timers (e.g. sleep) remain armed.
     void reset() noexcept;
 
-    // Channel & Connection lifecycle
+    // Connections are caller-owned. Detach even after channel destruction.
+    // A detached handle is stale. In-flight transactions use the channel directly.
     [[nodiscard]] Result<ChannelHandle> channel_create(Thread& owner) noexcept;
     [[nodiscard]] Status channel_destroy(Thread& owner, ChannelHandle chid) noexcept;
     [[nodiscard]] Result<ConnectHandle> connect_attach(ChannelHandle chid) noexcept;
@@ -114,8 +115,9 @@ public:
     // - MsgSend blocks `client` (must be current running thread) and returns:
     //   * Status::Ok when queued/delivered (client is now BlockedSend or BlockedReply).
     //     Once woken, inspect client's outcome via `take_client_result(client)`.
-    //   * Error status (MsgSize, Deadlock, Stale, Closed, NoMem, InvalidArg) without
-    //     blocking `client`.
+    //   * Busy for an unread result. An expired nonzero deadline returns TimedOut
+    //     immediately. For existing waits, process_timeouts() commits expiration;
+    //     the first serialized completion wins, including at an equal timestamp.
     [[nodiscard]] Status msg_send(Thread& client,
                                   ConnectHandle coid,
                                   std::span<const uint8_t> request,
@@ -124,11 +126,14 @@ public:
     // - MsgReceive: if a pulse or sender is waiting, fills `out` immediately and
     //   returns Status::Ok without blocking `server`.
     //   If queue is empty, blocks `server` in BlockedReceive (returns Status::Again)
-    //   and fills `out` when a message/pulse/timeout/close wakes it.
+    //   without retaining a pointer to out. After wake, consume the event once
+    //   with take_receive_result. It may also report cancellation or close.
     [[nodiscard]] Status msg_receive(Thread& server,
                                      ChannelHandle chid,
                                      ReceiveEvent& out,
                                      uint64_t deadline_us = kNoDeadline) noexcept;
+
+    [[nodiscard]] ReceiveEvent take_receive_result(const Thread& server) noexcept;
 
     // - MsgReply: replies to an accepted `rcvid` owned by `server`.
     //   Returns Status::Stale if `rcvid` was already replied, timed out, or reused.
@@ -149,7 +154,8 @@ public:
     // Returns number of expired threads processed.
     uint32_t process_timeouts() noexcept;
 
-    // Clean up any pending IPC/channel state when a thread exits.
+    // Cancel IPC and retire the registered thread, including blocked threads.
+    // This replaces Dispatcher::exit_current for IPC participants.
     void on_thread_exit(Thread& thread) noexcept;
 
     // Retrieve the completed reply/timeout/close result for a client after wakeup.
@@ -166,6 +172,13 @@ public:
     bool verify_invariants() const noexcept;
 
 private:
+    struct ReceiveSlot {
+        const Thread* thread = nullptr;
+        ReceiveEvent event{};
+    };
+    ReceiveSlot* receive_slot(const Thread& server) noexcept;
+    void revoke_received(Channel& ch, RcvId id) noexcept;
+
     struct ClientState {
         const Thread* thread = nullptr;
         RcvId pending_tx{};
@@ -205,6 +218,7 @@ private:
     std::array<ChannelHandle, kMaxChannels> live_channels_{};
     std::array<RcvId, kMaxChannels> channel_active_rcvid_{};
     std::array<PulseHandle, kMaxPulses> pulse_handles_{};
+    std::array<ReceiveSlot, kMaxChannels> receive_slots_{};
     std::array<ClientState, kMaxMessages> client_states_{};
 };
 
